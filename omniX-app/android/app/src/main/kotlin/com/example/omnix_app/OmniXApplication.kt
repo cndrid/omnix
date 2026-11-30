@@ -11,33 +11,31 @@ import io.flutter.plugins.GeneratedPluginRegistrant
  *
  * MainActivity memakai cached engine ([MainActivity.ENGINE_ID]) supaya
  * isolate Dart — dan dengan itu just_audio — tetap hidup saat activity
- * di-swipe dari recent-apps. Tapi FlutterActivity TIDAK membuat engine
- * itu sendiri: dia hanya mengambil dari FlutterEngineCache. Kalau tidak
- * ada yang mengisi cache, aplikasi crash saat dibuka:
+ * di-swipe dari recent-apps.
  *
- *   IllegalStateException: The requested cached FlutterEngine did not
- *   exist in the FlutterEngineCache: 'omnix_engine'
- *
- * (Kejadian di Run #18, 24 Nov 2026 — aplikasi tidak bisa dibuka sama
- * sekali.) Kelas inilah yang mengisinya: saat proses aplikasi mulai,
- * buat satu FlutterEngine, jalankan Dart (main.dart), daftarkan plugin,
- * lalu simpan ke cache sebelum activity pertama dibuka.
- *
- * Plugin didaftarkan di sini secara eksplisit karena Dart sudah jalan
- * sejak Application.onCreate — sebelum activity mana pun menempel dan
- * sebelum embedding sempat mendaftarkan plugin sendiri. Tanpa ini,
- * panggilan plugin pertama dari Dart (mis. just_audio) gagal dengan
- * MissingPluginException.
+ * Urutan inisialisasi WAJIB:
+ * 1. Buat FlutterEngine.
+ * 2. Daftarkan semua plugin (GeneratedPluginRegistrant) dan pasang
+ *    MethodChannel Media3 ([Media3Bridge.attach]) SEBELUM Dart mulai
+ *    dijalankan, supaya panggilan pertama dari main() (just_audio,
+ *    Media3Bridge.init, path_provider, dsb.) tidak kena MissingPluginException
+ *    atau kehilangan update state awal.
+ * 3. Jalankan entrypoint Dart (main.dart).
+ * 4. Simpan engine ke FlutterEngineCache.
  */
 class OmniXApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
         val engine = FlutterEngine(this)
+        GeneratedPluginRegistrant.registerWith(engine)
+        Media3Bridge.attach(
+            engine.dartExecutor.binaryMessenger,
+            applicationContext,
+        )
         engine.dartExecutor.executeDartEntrypoint(
             DartExecutor.DartEntrypoint.createDefault(),
         )
-        GeneratedPluginRegistrant.registerWith(engine)
         FlutterEngineCache.getInstance().put(MainActivity.ENGINE_ID, engine)
     }
 }

@@ -20,20 +20,42 @@ class ThumbnailModel {
       height: (json['height'] as num?)?.toInt() ?? 0,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'url': url,
+        'width': width,
+        'height': height,
+      };
 }
 
 class ArtistModel {
   final String name;
   final String? id;
+  final String? imageUrl;
 
-  const ArtistModel({required this.name, this.id});
+  const ArtistModel({required this.name, this.id, this.imageUrl});
+
+  ArtistModel copyWith({String? name, String? id, String? imageUrl}) {
+    return ArtistModel(
+      name: name ?? this.name,
+      id: id ?? this.id,
+      imageUrl: imageUrl ?? this.imageUrl,
+    );
+  }
 
   factory ArtistModel.fromJson(Map<String, dynamic> json) {
     return ArtistModel(
       name: (json['name'] as String?) ?? 'Artis Tidak Diketahui',
       id: json['id'] as String?,
+      imageUrl: json['image_url'] as String?,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        if (id != null) 'id': id,
+        if (imageUrl != null && imageUrl!.isNotEmpty) 'image_url': imageUrl,
+      };
 }
 
 class AlbumModel {
@@ -48,6 +70,11 @@ class AlbumModel {
       id: json['id'] as String?,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        if (id != null) 'id': id,
+      };
 }
 
 class ChapterModel {
@@ -215,6 +242,21 @@ class TrackModel {
       spotifyId: json['spotify_id'] as String?,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'video_id': videoId,
+        'title': title,
+        'artists': [for (final a in artists) a.toJson()],
+        if (album != null) 'album': album!.toJson(),
+        if (duration != null) 'duration': duration,
+        if (durationSeconds != null) 'duration_seconds': durationSeconds,
+        'thumbnails': [for (final t in thumbnails) t.toJson()],
+        'is_explicit': isExplicit,
+        'result_type': resultType,
+        'category': category,
+        'audio_quality_badge': audioQualityBadge,
+        if (spotifyId != null) 'spotify_id': spotifyId,
+      };
 }
 
 class SongDetailModel {
@@ -392,6 +434,13 @@ class ExploreSectionModel {
           .toList(),
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'title': title,
+        if (subtitle != null) 'subtitle': subtitle,
+        'category': category,
+        'items': [for (final t in items) t.toJson()],
+      };
 }
 
 class ExploreDataModel {
@@ -429,6 +478,13 @@ class ExploreDataModel {
           .toList(),
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'sections': [for (final s in sections) s.toJson()],
+        'trending_tags': trendingTags,
+        'ranked_searches': [for (final t in rankedSearches) t.toJson()],
+        'top_artists': [for (final a in topArtists) a.toJson()],
+      };
 }
 
 class UserPlaylistModel {

@@ -8,6 +8,7 @@ import '../providers/auth_provider.dart';
 import '../providers/data_providers.dart';
 import '../providers/like_flow.dart';
 import '../theme/omnix_theme.dart';
+import 'playlist_detail_view.dart';
 import 'widgets/liquid_glass_box.dart';
 import 'widgets/track_tile.dart';
 
@@ -161,6 +162,13 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
           for (final pl in _sortedPlaylists(libraryState)) ...[
             _PlaylistCard(
               playlist: pl,
+              onOpen: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => PlaylistDetailView.user(playlistId: pl.id),
+                  ),
+                );
+              },
               onPlay: () {
                 if (pl.tracks.isNotEmpty) {
                   ref.read(playerControllerProvider.notifier).selectTrack(
@@ -560,12 +568,14 @@ class _LibraryFilterChip extends StatelessWidget {
 
 class _PlaylistCard extends StatelessWidget {
   final UserPlaylistModel playlist;
+  final VoidCallback onOpen;
   final VoidCallback onPlay;
   final VoidCallback onTogglePin;
   final VoidCallback onDelete;
 
   const _PlaylistCard({
     required this.playlist,
+    required this.onOpen,
     required this.onPlay,
     required this.onTogglePin,
     required this.onDelete,
@@ -576,16 +586,19 @@ class _PlaylistCard extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: scheme.surface,
-        borderRadius: BorderRadius.circular(OmniXTokens.radiusCard),
-        border: Border.all(
-          color: playlist.isPinned ? scheme.primary : scheme.outline,
+    return InkWell(
+      borderRadius: BorderRadius.circular(OmniXTokens.radiusCard),
+      onTap: onOpen,
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: scheme.surface,
+          borderRadius: BorderRadius.circular(OmniXTokens.radiusCard),
+          border: Border.all(
+            color: playlist.isPinned ? scheme.primary : scheme.outline,
+          ),
         ),
-      ),
-      child: Row(
+        child: Row(
         children: [
           Container(
             width: 52,
@@ -697,6 +710,7 @@ class _PlaylistCard extends StatelessWidget {
             ),
           ),
         ],
+      ),
       ),
     );
   }

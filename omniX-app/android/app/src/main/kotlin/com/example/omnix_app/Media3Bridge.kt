@@ -11,25 +11,12 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
 /**
- * Jembatan native sisi Media3 (pengganti audio_service, 24 Nov 2026).
+ * Jembatan native sisi Media3.
  *
- * Satu-satunya penghubung antara isolate Dart dan MediaSession:
- * - Dart → native: `updateState` / `updateMediaItem` / `updateQueue`
- *   (lihat Media3Bridge di sisi Dart). Diteruskan ke
- *   [DartMirroringPlayer] milik [OmniXPlaybackService].
- * - Native → Dart: `play` / `pause` / `seekTo` / `skipToNext` /
- *   `skipToPrevious` (dipanggil player saat pengguna menekan tombol
- *   media). Dikirim lewat MethodChannel yang sama.
- *
- * Channel dibuat di sini (bukan di service) karena MethodChannel butuh
- * BinaryMessenger milik FlutterEngine — dan engine itu hidup di
- * MainActivity, bukan di service. Service dan activity satu proses, jadi
- * object ini bisa dipegang bersama.
- *
- * Kalau service belum jalan saat update pertama tiba (urutan normal:
- * Dart memutar lagu dulu, service baru start), update terakhir disimpan
- * ([pendingState] dkk.) dan diterapkan ke player begitu service
- * mendaftarkan player-nya — tidak ada update yang hilang.
+ * - Dart -> native: `updateState` / `updateMediaItem` / `updateQueue`
+ *   diteruskan ke [DartMirroringPlayer] milik [OmniXPlaybackService].
+ * - Native -> Dart: `play` / `pause` / `seekTo` / `skipToNext` /
+ *   `skipToPrevious` dikirim kembali lewat MethodChannel yang sama.
  */
 object Media3Bridge {
 
@@ -48,7 +35,7 @@ object Media3Bridge {
     private var pendingMediaItemSet = false
     private var pendingQueue: List<DartMediaItem>? = null
 
-    /** Dipanggil MainActivity saat engine Flutter siap. */
+    /** Dipanggil dari OmniXApplication (dan MainActivity sebagai cadangan). */
     fun attach(messenger: BinaryMessenger, context: Context) {
         appContext = context.applicationContext
         val methodChannel = MethodChannel(messenger, CHANNEL_NAME)
@@ -59,12 +46,12 @@ object Media3Bridge {
     /** Dipanggil OmniXPlaybackService saat player dibuat. */
     fun registerPlayer(newPlayer: DartMirroringPlayer) {
         player = newPlayer
-        // Terapkan state terakhir yang sempat diterima sebelum service jalan.
-        pendingState?.let { newPlayer.updateState(it) }
+        serviceStartRequested = false
+        pendingQueue?.let { newPlayer.updateQueue(it) }
         if (pendingMediaItemSet) {
             newPlayer.updateMediaItem(pendingMediaItem)
         }
-        pendingQueue?.let { newPlayer.updateQueue(it) }
+        pendingState?.let { newPlayer.updateState(it) }
     }
 
     /** Dipanggil OmniXPlaybackService saat dihancurkan. */
@@ -95,7 +82,7 @@ object Media3Bridge {
         }
     }
 
-    /** Dart → native: updateState / updateMediaItem / updateQueue. */
+    /** Dart -> native: updateState / updateMediaItem / updateQueue. */
     private fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         try {
             when (call.method) {
@@ -129,36 +116,39 @@ object Media3Bridge {
     }
 
     /**
-     * Start service HANYA kalau sudah ada lagu untuk ditampilkan
-     * ([pendingMediaItem] tidak null). Dipanggil dari handler channel
-     * (main thread, aplikasi di foreground saat lagu pertama diputar) —
-     * bukan dari background, jadi tidak kena larangan start foreground
-     * service Android 12+.
+     * Start OmniXPlaybackService saat sudah ada lagu ([pendingMediaItem]).
      *
-     * Syarat "ada lagu" ini WAJIB: service yang di-start lewat
-     * startForegroundService() harus memanggil startForeground() dalam
-     * ~5 detik, dan Media3 hanya memposting notifikasi (dan dengan itu
-     * memanggil startForeground) kalau player punya media item. Start
-     * saat state masih idle tanpa lagu — seperti yang terjadi di awal
-     * aplikasi, saat Dart langsung mengirim state idle — berarti service
-     * jalan 5 detik tanpa notifikasi, lalu Android mematikan aplikasi:
-     * RemoteServiceException (kejadian di Robo test Firebase Test Lab,
-     * 24 Nov 2026, dan kemungkinan besar sama dengan crash waktu play
-     * di Poco F7 Pak). Update state/antrean tanpa lagu TIDAK boleh
-     * men-start service; begitu updateMediaItem pertama tiba, service
-     * start dan notifikasi langsung terposting dari state yang sudah
-     * tersimpan ([registerPlayer]).
+     * Menggunakan `context.startService(intent)` (bukan startForegroundService)
+     * agar tidak terkena batas 5 detik ForegroundServiceDidNotStartInTimeException
+     * saat audio masih loading/buffering; begitu player memasuki state playing,
+     * MediaSessionService + MediaNotificationManager milik Media3 otomatis
+     * mempromosikan service ke foreground dan memposting notifikasi media.
+     *
+     * Jika aplikasi sedang di background (startService melempar
+     * IllegalStateException pada Android 8+), fallback ke
+     * startForegroundService HANYA bila `pendingState?.playing == true`.
      */
     private fun ensureServiceStarted() {
         if (player != null || serviceStartRequested) return
         if (pendingMediaItem == null) return
         val context = appContext ?: return
+        val intent = Intent(context, OmniXPlaybackService::class.java)
         serviceStartRequested = true
         try {
-            val intent = Intent(context, OmniXPlaybackService::class.java)
-            ContextCompat.startForegroundService(context, intent)
+            context.startService(intent)
+        } catch (e: IllegalStateException) {
+            if (pendingState?.playing == true) {
+                try {
+                    ContextCompat.startForegroundService(context, intent)
+                } catch (fgErr: Exception) {
+                    Log.w(TAG, "startForegroundService gagal", fgErr)
+                    serviceStartRequested = false
+                }
+            } else {
+                serviceStartRequested = false
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "startForegroundService gagal", e)
+            Log.w(TAG, "startService gagal", e)
             serviceStartRequested = false
         }
     }
@@ -169,11 +159,13 @@ object Media3Bridge {
         val processingState = map["processingState"] as? String ?: "idle"
         val positionMs = (map["positionMs"] as? Number)?.toLong() ?: 0L
         val bufferedPositionMs = (map["bufferedPositionMs"] as? Number)?.toLong() ?: 0L
+        val speed = (map["speed"] as? Number)?.toFloat()?.coerceAtLeast(0.1f) ?: 1.0f
         return DartPlaybackState(
             playing = playing,
             processingState = processingState,
             positionMs = positionMs,
             bufferedPositionMs = bufferedPositionMs,
+            speed = speed,
         )
     }
 

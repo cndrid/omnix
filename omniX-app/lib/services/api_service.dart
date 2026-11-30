@@ -6,6 +6,8 @@ import 'skip_service.dart';
 import 'spotify_service.dart';
 import 'yt_client.dart';
 
+export 'spotify_service.dart' show SpotifyArtist;
+
 class ApiException implements Exception {
   final String message;
   const ApiException(this.message);
@@ -110,24 +112,41 @@ class OmniXApiService {
 
   /// Detail lagu + lirik (LRCLIB) + rasio suka/tidak suka (RYD).
   /// Lirik & votes bersifat opsional: gagal mengambilnya tidak
-  /// menggagalkan detail lagu.
+  /// menggagalkan detail lagu. Jika metadata bersih dari katalog Spotify
+  /// tersedia ([preferredTitle], [preferredArtist]), gunakan itu untuk
+  /// pencarian lirik LRCLIB agar kecocokan lirik tersinkronisasi jauh
+  /// lebih tinggi daripada judul mentah video YouTube.
   Future<SongDetailModel> getSongDetail(
     String videoId, {
     bool includeStreams = true,
+    String? preferredTitle,
+    String? preferredArtist,
+    String? preferredAlbum,
+    int? preferredDurationSeconds,
   }) async {
     try {
       final detail = await _yt.getSongDetail(videoId);
-      final artist = detail.artists.isEmpty
-          ? ''
-          : detail.artists.first.name;
+      final artist = (preferredArtist != null &&
+              preferredArtist.trim().isNotEmpty &&
+              preferredArtist != 'Artis Tidak Diketahui')
+          ? preferredArtist.trim()
+          : (detail.artists.isEmpty ? '' : detail.artists.first.name);
+      final title = (preferredTitle != null && preferredTitle.trim().isNotEmpty)
+          ? preferredTitle.trim()
+          : detail.title;
+      final albumName =
+          (preferredAlbum != null && preferredAlbum.trim().isNotEmpty)
+              ? preferredAlbum.trim()
+              : detail.album?.name;
+      final durationSec = preferredDurationSeconds ??
+          (detail.lengthSeconds > 0 ? detail.lengthSeconds : null);
       final results = await Future.wait([
         _lyrics
             .fetchLyrics(
               artist: artist,
-              track: detail.title,
-              album: detail.album?.name,
-              durationSeconds:
-                  detail.lengthSeconds > 0 ? detail.lengthSeconds : null,
+              track: title,
+              album: albumName,
+              durationSeconds: durationSec,
             )
             .catchError((_) => null),
         _skip.fetchVotes(videoId).catchError((_) => null),
@@ -143,6 +162,41 @@ class OmniXApiService {
       );
     } catch (e) {
       throw ApiException('Gagal mengambil data lagu: $e');
+    }
+  }
+
+  /// Ambil profil artis (foto & genre Spotify bila tersedia).
+  Future<SpotifyArtist?> getArtistProfile(String artistName) {
+    return _yt.getArtistProfile(artistName);
+  }
+
+  /// Ambil daftar lagu untuk halaman Artis.
+  Future<List<TrackModel>> getArtistTracks(
+    String artistName, {
+    int limit = 20,
+  }) async {
+    try {
+      return await _yt.searchMusic(artistName, limit: limit);
+    } catch (e) {
+      throw ApiException('Gagal memuat lagu untuk artis "$artistName": $e');
+    }
+  }
+
+  /// Ambil daftar lagu untuk halaman Album.
+  Future<List<TrackModel>> getAlbumTracks(
+    String albumName, {
+    String? artistName,
+    int limit = 20,
+  }) async {
+    final query = (artistName != null &&
+            artistName.trim().isNotEmpty &&
+            artistName != 'Artis Tidak Diketahui')
+        ? '$albumName $artistName'
+        : albumName;
+    try {
+      return await _yt.searchMusic(query, limit: limit);
+    } catch (e) {
+      throw ApiException('Gagal memuat lagu untuk album "$albumName": $e');
     }
   }
 
@@ -177,9 +231,9 @@ class OmniXApiService {
     }
   }
 
-  Future<List<TrackModel>> getRadio(String videoId) async {
+  Future<List<TrackModel>> getRadio(String videoId, {int limit = 20}) async {
     try {
-      return await _yt.getRadio(videoId);
+      return await _yt.getRadio(videoId, limit: limit);
     } catch (e) {
       throw ApiException('Gagal memuat radio: $e');
     }

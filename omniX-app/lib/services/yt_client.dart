@@ -157,13 +157,22 @@ class YtClientService {
       if (next != null) videos = next.toList();
     }
     final tracks = <TrackModel>[];
+    final fallback = <TrackModel>[];
     for (final v in videos) {
       // Lewati live stream / video tanpa durasi.
       if (v.duration == null) continue;
-      tracks.add(_videoToTrack(v));
-      if (tracks.length >= limit) break;
+      final track = _videoToTrack(v);
+      if (matchesPlaybackCandidate(
+        title: v.title,
+        durationSeconds: v.duration?.inSeconds,
+      )) {
+        tracks.add(track);
+        if (tracks.length >= limit) break;
+      } else if (fallback.length < limit) {
+        fallback.add(track);
+      }
     }
-    return tracks;
+    return tracks.isNotEmpty ? tracks : fallback;
   }
 
   /// Durasi maksimum video yang boleh diputar sebagai lagu: video di
@@ -253,7 +262,9 @@ class YtClientService {
         album: track.album,
         duration: track.duration,
         durationSeconds: track.durationSeconds,
-        thumbnails: track.thumbnails,
+        thumbnails: track.thumbnails.isNotEmpty
+            ? track.thumbnails
+            : best.thumbnails,
         isExplicit: track.isExplicit,
         resultType: track.resultType,
         category: track.category,
@@ -266,13 +277,54 @@ class YtClientService {
     );
   }
 
-  /// Cari artis (channel) — dipakai filter "Artis" di layar Cari.
+  /// Ambil profil artis (termasuk foto resmi dari Spotify bila tersedia).
+  Future<SpotifyArtist?> getArtistProfile(String artistName) {
+    return _spotify.findArtist(artistName);
+  }
+
+  /// Cari artis (Spotify dulu agar punya foto profil, lalu fallback ke
+  /// channel YouTube) — dipakai filter "Artis" di layar Cari.
   Future<List<TrackModel>> searchArtists(
     String query, {
     int limit = 10,
   }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return const [];
+    if (_spotify.isConfigured) {
+      try {
+        final spotifyArtists =
+            await _spotify.searchArtists(trimmed, limit: limit.clamp(1, 10));
+        if (spotifyArtists.isNotEmpty) {
+          return spotifyArtists
+              .map(
+                (a) => TrackModel(
+                  videoId: '',
+                  title: a.name,
+                  artists: [
+                    ArtistModel(
+                      name: a.name,
+                      id: a.id,
+                      imageUrl: a.imageUrl.isEmpty ? null : a.imageUrl,
+                    ),
+                  ],
+                  thumbnails: a.imageUrl.isEmpty
+                      ? const []
+                      : [
+                          ThumbnailModel(
+                            url: a.imageUrl,
+                            width: 640,
+                            height: 640,
+                          ),
+                        ],
+                  resultType: 'artist',
+                  category: 'artist',
+                ),
+              )
+              .toList();
+        }
+      } catch (_) {}
+    }
+
     final yt = SharedStreamClient.instance;
     final results =
         await yt.search.searchContent(trimmed).timeout(_timeout);
@@ -370,7 +422,7 @@ class YtClientService {
     const defs = <(String, String)>[
       ('Trending Indonesia', 'musik Indonesia terpopuler'),
       ('Pop Indonesia', 'lagu pop Indonesia'),
-      ('Lofi Indonesia', 'lofi indonesia'),
+      ('Lofi Beats', 'lofi beats'),
       ('Dangdut Koplo', 'dangdut koplo terbaru'),
     ];
 
@@ -389,23 +441,66 @@ class YtClientService {
       }
     }
 
-    // Sekuensial, bukan paralel: platform membatasi request pencarian
-    // bersamaan dari satu IP — paralel sering membuat sebagian seksi
-    // gagal dimuat (terbukti di pengujian: hanya 1 dari 4 yang lolos).
-    final sections = <ExploreSectionModel>[];
-    for (final def in defs) {
-      final sec = await loadSection(def);
-      if (sec != null) sections.add(sec);
-    }
+    // Muat semua seksi secara paralel dengan batas waktu per seksi agar
+    // Beranda tidak menunggu akumulasi timeout serial. Memakai satu instance
+    // SharedStreamClient.instance bersama untuk reuse koneksi HTTP/TLS.
+    final loaded = await Future.wait([
+      for (final def in defs)
+        loadSection(def).timeout(
+          const Duration(seconds: 12),
+          onTimeout: () => null,
+        ),
+    ]);
+    final sections = <ExploreSectionModel>[
+      for (final sec in loaded)
+        if (sec != null) sec,
+    ];
 
     final artistMap = <String, ArtistModel>{};
+    final artistFallbackCover = <String, String>{};
     for (final sec in sections) {
       for (final item in sec.items) {
+        final itemCover = item.bestThumbnailUrl;
         for (final art in item.artists) {
           artistMap.putIfAbsent(art.name, () => art);
+          if (itemCover.isNotEmpty) {
+            artistFallbackCover.putIfAbsent(art.name, () => itemCover);
+          }
         }
       }
     }
+    final baseArtists = artistMap.values.take(10).toList();
+    final List<ArtistModel> enrichedArtists;
+    if (_spotify.isConfigured && baseArtists.isNotEmpty) {
+      final profiles = await Future.wait([
+        for (final art in baseArtists)
+          _spotify.findArtist(art.name).timeout(
+                const Duration(seconds: 5),
+                onTimeout: () => null,
+              ),
+      ]);
+      enrichedArtists = [
+        for (var i = 0; i < baseArtists.length; i++)
+          () {
+            final art = baseArtists[i];
+            final sp = profiles[i];
+            final fallback = artistFallbackCover[art.name];
+            final url = (sp != null && sp.imageUrl.isNotEmpty)
+                ? sp.imageUrl
+                : fallback;
+            return art.copyWith(
+              id: sp?.id ?? art.id,
+              imageUrl: url,
+            );
+          }(),
+      ];
+    } else {
+      enrichedArtists = [
+        for (final art in baseArtists)
+          art.copyWith(imageUrl: art.imageUrl ?? artistFallbackCover[art.name]),
+      ];
+    }
+
     final allTracks = [
       for (final sec in sections) ...sec.items,
     ];
@@ -420,16 +515,16 @@ class YtClientService {
         '#LaguGalau',
       ],
       rankedSearches: allTracks.take(5).toList(),
-      topArtists: artistMap.values.take(10).toList(),
+      topArtists: enrichedArtists,
     );
   }
 
   // Kata kunci mood -> query yang sudah diverifikasi lolos parser.
   static const Map<String, String> _moodQueries = {
-    'Lofi Fokus & Energi Malam': 'lofi indonesia',
+    'Lofi Fokus & Energi Malam': 'lofi beats',
     'Semangat Pagi': 'lagu pop Indonesia',
     'Galau Hujan': 'lagu pop Indonesia',
-    'Fokus Kerja': 'lofi indonesia',
+    'Fokus Kerja': 'lofi beats',
     'Santai Sore': 'dangdut koplo terbaru',
   };
 
@@ -471,11 +566,60 @@ class YtClientService {
     );
   }
 
-  /// Radio: lagu-lagu dari artis yang sama.
-  Future<List<TrackModel>> getRadio(String videoId) async {
+  List<TrackModel> _dedupRadioTracks(
+    List<TrackModel> raw,
+    String seedVideoId,
+    int limit,
+  ) {
+    final seen = <String>{};
+    final out = <TrackModel>[];
+    for (final t in raw) {
+      final vid = t.videoId.trim();
+      if (vid.isEmpty || vid == seedVideoId) continue;
+      if (seen.add(vid)) {
+        out.add(t);
+        if (out.length >= limit) break;
+      }
+    }
+    return out;
+  }
+
+  /// Radio berbasis lagu benih (`RDAMVM<videoId>`):
+  /// 1. Playlist radio YouTube Music `RDAMVM<videoId>`.
+  /// 2. Fallback ke mix YouTube `RD<videoId>`.
+  /// 3. Fallback terakhir ke pencarian lagu artis terkait.
+  Future<List<TrackModel>> getRadio(
+    String videoId, {
+    int limit = 20,
+  }) async {
+    final cleanId = videoId.trim();
+    if (cleanId.isEmpty) return const [];
+
+    try {
+      final rawRdamvm = await getPlaylistVideos(
+        'RDAMVM$cleanId',
+        limit: limit + 4,
+      );
+      final filtered = _dedupRadioTracks(rawRdamvm, cleanId, limit);
+      if (filtered.isNotEmpty) return filtered;
+    } catch (_) {
+      // Lanjut ke fallback mix RD<videoId> jika RDAMVM gagal/kosong.
+    }
+
+    try {
+      final rawRd = await getPlaylistVideos(
+        'RD$cleanId',
+        limit: limit + 4,
+      );
+      final filtered = _dedupRadioTracks(rawRd, cleanId, limit);
+      if (filtered.isNotEmpty) return filtered;
+    } catch (_) {
+      // Lanjut ke fallback pencarian artis.
+    }
+
     final yt = SharedStreamClient.instance;
-    final v = await yt.videos.get(videoId).timeout(_timeout);
-    final tracks = await searchMusic('${v.author} lagu', limit: 20);
-    return tracks.where((t) => t.videoId != videoId).toList();
+    final v = await yt.videos.get(cleanId).timeout(_timeout);
+    final tracks = await searchMusic('${v.author} lagu', limit: limit + 4);
+    return _dedupRadioTracks(tracks, cleanId, limit);
   }
 }

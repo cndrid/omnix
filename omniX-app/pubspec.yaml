@@ -12,7 +12,6 @@ dependencies:
   flutter_riverpod: ^2.5.1
   http: ^1.2.1
   just_audio: ^0.9.38
-  audio_service: ^0.18.13
   audio_session: ^0.1.21
   video_player: ^2.8.6
   chewie: ^1.8.1
@@ -31,8 +30,16 @@ dev_dependencies:
   flutter_lints: ^4.0.0
   drift_dev: ^2.35.3
   build_runner: ^2.17.1
+  msix: ^3.18.0
 
 flutter:
   uses-material-design: true
   assets:
     - assets/images/logo.png
+
+msix_config:
+  display_name: OmniX
+  publisher_display_name: Chandra Wirawan
+  identity_name: com.example.omnixapp
+  msix_version: 1.0.0.0
+  install_certificate: false

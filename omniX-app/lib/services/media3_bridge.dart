@@ -1,39 +1,22 @@
 import 'dart:async';
 
-import 'package:audio_service/audio_service.dart';
 import 'package:flutter/services.dart';
 
 import 'audio_handler_service.dart';
 
-/// Jembatan Dart → Media3 (pengganti audio_service, 24 Nov 2026).
+/// Jembatan Dart -> Media3 native (tanpa pustaka audio_service).
 ///
-/// Audio di OmniX tetap diputar oleh just_audio lewat [OmniXAudioHandler];
-/// yang diganti hanya sisi "media session + notifikasi media" Android:
-/// dulu audio_service (terbukti tidak pernah memposting notifikasi di
-/// Poco F7 Pak), sekarang Media3 (MediaSessionService + MediaSession)
-/// yang memposting notifikasi media sistem secara native.
-///
-/// Arah Dart → native: setiap perubahan [OmniXAudioHandler.playbackState],
-/// [OmniXAudioHandler.mediaItem], dan [OmniXAudioHandler.queue] dikirim
-/// lewat MethodChannel `com.example.omnix_app/media3` sebagai
-/// `updateState` / `updateMediaItem` / `updateQueue`. Sisi native
-/// mencerminkan state itu di player-nya (SimpleBasePlayer) — tidak ada
-/// audio yang diputar di sisi native.
-///
-/// Arah native → Dart: tombol media (notifikasi / pusat kontrol /
-/// headset / Android Auto) diteruskan sebagai `play`, `pause`, `seekTo`,
-/// `skipToNext`, `skipToPrevious`.
-///
-/// Semua pemanggilan channel dibungkus try/catch: kalau sisi native belum
-/// siap (mis. service belum jalan), aplikasi tidak boleh crash — update
-/// state berikutnya akan menyusul.
+/// Audio di OmniX diputar oleh just_audio lewat [OmniXAudioHandler];
+/// Media3 (MediaSessionService + MediaSession) di sisi Android mencerminkan
+/// state handler ke notifikasi media sistem dan meneruskan ketukan tombol
+/// media (play/pause/next/prev/seek) kembali ke handler.
 class Media3Bridge {
   static const _channel = MethodChannel('com.example.omnix_app/media3');
 
   static bool _initialized = false;
   static final List<StreamSubscription<dynamic>> _subscriptions = [];
 
-  /// Pasang handler perintah native → Dart dan mulai meneruskan state
+  /// Pasang handler perintah native -> Dart dan mulai meneruskan state
   /// handler ke native. Dipanggil sekali dari main().
   static Future<void> init(OmniXAudioHandler handler) async {
     if (_initialized) return;
@@ -62,9 +45,6 @@ class Media3Bridge {
       }
     });
 
-    // Ketiga stream ini BehaviorSubject: nilai terakhir langsung
-    // diputar ulang saat subscribe, jadi native langsung mendapat state
-    // awal tanpa menunggu perubahan berikutnya.
     _subscriptions.addAll([
       handler.playbackState.listen(
         (state) {
@@ -93,38 +73,38 @@ class Media3Bridge {
     try {
       await _channel.invokeMethod<void>(method, arguments);
     } catch (_) {
-      // Sisi native belum siap (mis. service belum jalan) — bukan fatal;
-      // update state berikutnya akan menyusul.
+      // Sisi native belum siap (mis. di desktop/test) -> bukan fatal.
     }
   }
 
-  static Map<String, Object?> _stateMap(PlaybackState state) {
+  static Map<String, Object?> _stateMap(OmniXPlaybackState state) {
     return {
       'playing': state.playing,
       'processingState': _processingStateName(state.processingState),
       'positionMs': state.updatePosition.inMilliseconds,
       'bufferedPositionMs': state.bufferedPosition.inMilliseconds,
+      'speed': state.speed,
     };
   }
 
-  static String _processingStateName(AudioProcessingState state) {
+  static String _processingStateName(OmniXProcessingState state) {
     switch (state) {
-      case AudioProcessingState.idle:
+      case OmniXProcessingState.idle:
         return 'idle';
-      case AudioProcessingState.loading:
+      case OmniXProcessingState.loading:
         return 'loading';
-      case AudioProcessingState.buffering:
+      case OmniXProcessingState.buffering:
         return 'buffering';
-      case AudioProcessingState.ready:
+      case OmniXProcessingState.ready:
         return 'ready';
-      case AudioProcessingState.completed:
+      case OmniXProcessingState.completed:
         return 'completed';
-      case AudioProcessingState.error:
+      case OmniXProcessingState.error:
         return 'error';
     }
   }
 
-  static Map<String, Object?>? _mediaItemMap(MediaItem? item) {
+  static Map<String, Object?>? _mediaItemMap(OmniXMediaItem? item) {
     if (item == null) return null;
     return {
       'id': item.id,

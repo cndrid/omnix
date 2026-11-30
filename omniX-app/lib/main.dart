@@ -13,6 +13,7 @@ import 'theme/omnix_theme.dart';
 import 'design/design_showcase_view.dart';
 import 'views/app_shell.dart';
 import 'views/welcome_view.dart';
+import 'views/widgets/omnix_ambient_backdrop.dart';
 
 /// True setelah pengguna melewati layar sambut S01 (sebagai tamu maupun
 /// setelah login). Sekali true, aplikasi tidak kembali ke S01 — keluar
@@ -39,13 +40,11 @@ Future<void> _requestNotificationPermission() async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Inisialisasi Supabase (auth + database) sebelum aplikasi jalan.
-  // Instance ini disuntikkan ke ProviderScope di bawah supaya
-  // supabaseServiceProvider memakai instance yang SUDAH ter-init —
-  // SupabaseService memakai flag instance (_initialized), jadi instance
-  // baru tanpa override akan melempar StateError saat dibaca.
+  // Mulai inisialisasi Supabase tanpa memblokir runApp() agar layar awal
+  // langsung tampil meski jaringan lambat atau offline. authStateProvider
+  // akan menunggu ensureInitialized() dengan timeout yang wajar.
   final supabaseService = SupabaseService();
-  await supabaseService.initialize();
+  unawaited(supabaseService.initialize().catchError((_) {}));
   // Media session + notifikasi media lewat Media3 (pengganti
   // audio_service, 24 Nov 2026 — audio_service terbukti tidak pernah
   // memposting notifikasi di Poco F7 walau semua izin ON). Audio tetap
@@ -115,6 +114,11 @@ class OmniXApp extends ConsumerWidget {
       themeMode: themeMode,
       theme: OmniXTheme.light(),
       darkTheme: OmniXTheme.dark(),
+      builder: (context, child) {
+        return OmniXAmbientBackdrop(
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       home: home,
       // Route showcase primitif desain (replica-design Tahap 3) — hanya
       // bisa dicapai lewat deep link / navigasi bernama '/design'.

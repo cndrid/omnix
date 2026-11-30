@@ -71,7 +71,61 @@ class QueueManagerPanel extends ConsumerWidget {
                 ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHighest.withValues(alpha: 0.65),
+              borderRadius: BorderRadius.circular(OmniXTokens.radiusInput),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.auto_awesome_rounded,
+                  size: 18,
+                  color: playerState.autoplayEnabled
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Putar Otomatis (Autoplay Radio)',
+                        style: theme.textTheme.labelLarge,
+                      ),
+                      Text(
+                        playerState.isLoadingRadioQueue
+                            ? 'Memuat rekomendasi lagu berikutnya...'
+                            : 'Lanjutkan lagu serupa saat antrean habis',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (playerState.isLoadingRadioQueue) ...[
+                  SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: scheme.primary,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Switch(
+                  value: playerState.autoplayEnabled,
+                  onChanged: controller.setAutoplayEnabled,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
           Expanded(
             flex: 6,
             child: queue.isEmpty
@@ -136,7 +190,8 @@ class QueueManagerPanel extends ConsumerWidget {
                               tooltip: 'Putar sekarang',
                               onPressed: () => controller.selectTrack(
                                 item,
-                                customQueue: queue,
+                                preserveCurrentQueue: true,
+                                targetQueueIndex: index,
                               ),
                               icon: const Icon(Icons.play_arrow_rounded),
                             ),

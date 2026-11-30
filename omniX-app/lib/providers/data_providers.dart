@@ -14,6 +14,7 @@ import '../data/local_db.dart';
 import '../data/play_history_repository.dart';
 import '../data/queue_repository.dart';
 import '../data/settings_repository.dart';
+import '../data/stream_url_cache_repository.dart';
 import '../models/track_model.dart';
 
 /// Database lokal. `driftDatabase(name: 'omnix_local')` dari drift_flutter
@@ -29,11 +30,21 @@ final appDatabaseProvider = Provider<AppDatabase>((ref) {
   return db;
 });
 
-bool _isLoggedIn() =>
-    Supabase.instance.client.auth.currentUser != null;
+bool _isLoggedIn() {
+  try {
+    return Supabase.instance.client.auth.currentUser != null;
+  } catch (_) {
+    return false;
+  }
+}
 
-String? _currentUserId() =>
-    Supabase.instance.client.auth.currentUser?.id;
+String? _currentUserId() {
+  try {
+    return Supabase.instance.client.auth.currentUser?.id;
+  } catch (_) {
+    return null;
+  }
+}
 
 final likedSongsRepositoryProvider = Provider<LikedSongsRepository>((ref) {
   return LikedSongsRepository(
@@ -69,6 +80,11 @@ final settingsRepositoryProvider = Provider<SettingsRepository>((ref) {
     isLoggedIn: _isLoggedIn,
     currentUserId: _currentUserId,
   );
+});
+
+final streamUrlCacheRepositoryProvider =
+    Provider<StreamUrlCacheRepository>((ref) {
+  return StreamUrlCacheRepository(ref.watch(appDatabaseProvider));
 });
 
 /// Daftar lagu disukai (login: Supabase + cache Drift; tamu: Drift).

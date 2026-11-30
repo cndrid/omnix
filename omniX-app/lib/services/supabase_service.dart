@@ -9,39 +9,63 @@ import '../config/supabase_config.dart';
 /// dan seterusnya langsung kembali tanpa menginisialisasi ulang.
 class SupabaseService {
   bool _initialized = false;
+  Future<void>? _initFuture;
 
-  /// Inisialisasi Supabase. Wajib dipanggil (dan di-`await`) sebelum
-  /// provider auth atau layanan lain memakai [client].
-  ///
-  /// Aman dipanggil dari instance mana pun: kalau klien global sudah
-  /// di-init (mis. dari `main()` dengan instance lain, atau dari test),
-  /// instance ini hanya menandai dirinya ter-init tanpa init ulang.
-  Future<void> initialize() async {
+  /// Inisialisasi Supabase. Aman dipanggil berulang: panggilan bersamaan
+  /// berbagi satu Future yang sama dan tidak menginisialisasi ulang.
+  Future<void> initialize() {
+    if (_initialized) return Future<void>.value();
+    if (_initFuture != null) return _initFuture!;
+    if (_globallyInitialized) {
+      _initialized = true;
+      return Future<void>.value();
+    }
+    return _initFuture ??= _runInitialize();
+  }
+
+  Future<void> _runInitialize() async {
+    try {
+      await Supabase.initialize(
+        url: supabaseUrl,
+        publishableKey: supabasePublishableKey,
+      );
+      _initialized = true;
+    } catch (e) {
+      _initFuture = null;
+      rethrow;
+    }
+  }
+
+  /// Pastikan Supabase siap sebelum membaca sesi/auth tanpa memblokir
+  /// selamanya jika jaringan lambat.
+  Future<void> ensureInitialized({
+    Duration timeout = const Duration(seconds: 4),
+  }) async {
     if (_initialized) return;
+    if (_initFuture != null) {
+      await _initFuture!.timeout(timeout);
+      return;
+    }
     if (_globallyInitialized) {
       _initialized = true;
       return;
     }
-    await Supabase.initialize(
-      url: supabaseUrl,
-      publishableKey: supabasePublishableKey,
-    );
-    _initialized = true;
+    await initialize().timeout(timeout);
   }
 
   /// Apakah klien global sudah di-init (oleh instance mana pun).
-  /// `Supabase.instance` melempar StateError kalau belum di-init.
+  /// `Supabase.instance` hanya memakai `assert` (hilang di release build),
+  /// jadi WAJIB mengecek `isInitialized` secara eksplisit.
   bool get _globallyInitialized {
     try {
-      Supabase.instance;
-      return true;
+      return Supabase.instance.isInitialized;
     } catch (_) {
       return false;
     }
   }
 
   /// Apakah [initialize] sudah berhasil dipanggil.
-  bool get isInitialized => _initialized;
+  bool get isInitialized => _initialized || _globallyInitialized;
 
   /// Klien Supabase yang sudah terinisialisasi.
   ///
@@ -56,7 +80,14 @@ class SupabaseService {
         'SupabaseService.initialize() di main() sebelum runApp.',
       );
     }
-    return Supabase.instance.client;
+    try {
+      return Supabase.instance.client;
+    } on Error {
+      throw StateError(
+        'Supabase belum diinisialisasi. Panggil '
+        'SupabaseService.initialize() di main() sebelum runApp.',
+      );
+    }
   }
 
   /// Klien Auth (GoTrue) — pintu masuk login/daftar/keluar.

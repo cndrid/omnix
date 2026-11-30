@@ -10,9 +10,8 @@
 // di providers/data_providers.dart, sedangkan test memakai
 // [AppDatabase.memory].
 //
-// TIDAK ADA audio_url di tabel mana pun: URL stream kedaluwarsa ~6 jam dan
-// terikat IP, jadi hanya metadata (videoId/judul/artis/cover/durasi) yang
-// disimpan. Stream selalu diekstrak ulang client-side saat diputar.
+// Tabel StreamUrlCacheLocal menyimpan URL stream ter-sign yang dibatasi masa
+// berlaku `expire` dari server dan otomatis di-invalidate bila gagal putar.
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 
@@ -66,8 +65,28 @@ class SettingsLocal extends Table {
   Set<Column> get primaryKey => {key};
 }
 
+/// Cache URL stream audio lokal dengan masa berlaku sesuai parameter
+/// `expire` dari server (fallback 5 jam bila tidak ada).
+@DataClassName('StreamUrlCacheEntry')
+class StreamUrlCacheLocal extends Table {
+  TextColumn get videoId => text()();
+  TextColumn get candidatesJson => text()();
+  IntColumn get expiresAtMs => integer()();
+  TextColumn get cpn => text().nullable()();
+  IntColumn get fetchedAtMs => integer()();
+
+  @override
+  Set<Column> get primaryKey => {videoId};
+}
+
 @DriftDatabase(
-  tables: [LikedSongsLocal, RecentsLocal, QueueLocal, SettingsLocal],
+  tables: [
+    LikedSongsLocal,
+    RecentsLocal,
+    QueueLocal,
+    SettingsLocal,
+    StreamUrlCacheLocal,
+  ],
 )
 class AppDatabase extends _$AppDatabase {
   /// Konstruktor utama: [executor] di-supply pemanggil.
@@ -80,5 +99,15 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.memory() : super(NativeDatabase.memory());
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
+
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+        onCreate: (m) => m.createAll(),
+        onUpgrade: (m, from, to) async {
+          if (from < 2) {
+            await m.createTable(streamUrlCacheLocal);
+          }
+        },
+      );
 }

@@ -174,7 +174,7 @@ class OmniXTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: brightness,
-      scaffoldBackgroundColor: canvas,
+      scaffoldBackgroundColor: Colors.transparent,
       colorScheme: baseScheme,
       focusColor: focusRing.withValues(alpha: 0.28),
       hoverColor: textPrimary.withValues(alpha: 0.06),

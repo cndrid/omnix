@@ -12,20 +12,13 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
 /**
- * MediaSessionService Media3 untuk OmniX (pengganti audio_service,
- * 24 Nov 2026).
+ * MediaSessionService Media3 untuk OmniX.
  *
- * Satu-satunya tugas service ini: memegang [MediaSession] yang
- * player-nya [DartMirroringPlayer] (cermin state Dart). Media3 yang
- * memposting notifikasi media otomatis saat lagu diputar — notifikasi
- * inilah yang dulu tidak pernah muncul lewat audio_service di Poco F7.
- *
- * Siklus hidup service mengikuti Media3 default: service menjadi
- * foreground saat memutar; saat jeda, foreground dilepas (lihat
- * [onUpdateNotificationAsync]) tapi notifikasi tetap tampil supaya
- * pengguna bisa lanjut memutar dari pusat kontrol / lock screen.
- * Service berhenti sendiri kalau session dilepas dan tidak ada
- * controller yang terikat.
+ * Satu-satunya tugas service ini: memegang [MediaSession] yang player-nya
+ * [DartMirroringPlayer] (cermin state Dart), lalu mendaftarkannya lewat
+ * [addSession] agar MediaNotificationManager milik Media3 otomatis
+ * memposting notifikasi media dan mempromosikan service ke foreground
+ * saat audio mulai diputar.
  */
 class OmniXPlaybackService : MediaSessionService() {
 
@@ -36,41 +29,44 @@ class OmniXPlaybackService : MediaSessionService() {
         super.onCreate()
         val dartPlayer = DartMirroringPlayer(Looper.getMainLooper())
         player = dartPlayer
-        // Ketuk notifikasi membuka aplikasi.
+
+        // Ketuk notifikasi membuka aplikasi kembali.
         val sessionActivity =
             PendingIntent.getActivity(
                 this,
                 0,
-                Intent(this, MainActivity::class.java),
-                PendingIntent.FLAG_IMMUTABLE,
+                Intent(this, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
-        mediaSession =
+
+        val session =
             MediaSession.Builder(this, dartPlayer)
                 .setSessionActivity(sessionActivity)
                 .build()
+        mediaSession = session
+
+        // WAJIB: daftarkan session ke MediaSessionService supaya
+        // MediaNotificationManager langsung memantau player dan memposting
+        // notifikasi media tanpa harus menunggu MediaController eksternal.
+        addSession(session)
+
+        // Terapkan state terakhir dari Dart (termasuk mediaItem & playing)
+        // SETELAH addSession agar listener MediaNotificationManager menerima
+        // invalidasi state pertama.
         Media3Bridge.registerPlayer(dartPlayer)
     }
 
-    // Session yang dikembalikan di sini otomatis dikelola service
-    // (ditambah saat controller terhubung, dilepas saat session release)
-    // — tidak perlu addSession manual.
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
         return mediaSession
     }
 
     /**
-     * Media3 default menahan foreground sampai 10 menit setelah jeda
-     * (user-engaged timeout) supaya resume cepat tidak perlu restart
-     * foreground. OmniX tidak butuh itu — lepas foreground segera saat
-     * tidak memutar, supaya tidak menahan baterai / notif "aplikasi
-     * berjalan" saat jeda. Notifikasi tetap tampil (STOP_FOREGROUND_DETACH
-     * = lepas foreground, biarkan notifikasi), jadi pengguna tetap bisa
-     * menekan putar dari pusat kontrol.
-     *
-     * Catatan: callback ini juga jalan saat artwork notifikasi selesai
-     * dimuat — kalau pengguna menekan jeda tepat di jendela itu, service
-     * bisa sebentar kembali foreground sampai update notifikasi
-     * berikutnya; batas atasnya tetap timeout 10 menit Media3.
+     * Lepas foreground saat dijeda (hemat baterai, tidak ada notif
+     * "aplikasi berjalan"), tetapi JANGAN pernah memanggil stopForeground
+     * saat [startInForegroundRequired] bernilai true atau player sedang
+     * memutar agar tidak melanggar kontrak foreground service Android.
      */
     @OptIn(UnstableApi::class)
     override fun onUpdateNotificationAsync(
@@ -81,7 +77,7 @@ class OmniXPlaybackService : MediaSessionService() {
         return Futures.transform(
             future,
             Function<Void?, Void?> {
-                if (!session.player.isPlaying) {
+                if (!startInForegroundRequired && !session.player.isPlaying) {
                     stopForeground(STOP_FOREGROUND_DETACH)
                 }
                 null
@@ -91,7 +87,10 @@ class OmniXPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        mediaSession?.release()
+        mediaSession?.let {
+            removeSession(it)
+            it.release()
+        }
         mediaSession = null
         Media3Bridge.unregisterPlayer()
         player?.release()

@@ -8,6 +8,7 @@ import 'fullscreen_player_view.dart';
 import 'library_view.dart';
 import 'profile_view.dart';
 import 'search_view.dart';
+import 'widgets/bubble_motion.dart';
 import 'widgets/liquid_glass_box.dart';
 import 'widgets/sticky_mini_player.dart';
 
@@ -35,21 +36,54 @@ BackAction resolveBackAction({
   return BackAction.exitApp;
 }
 
-class OmniXAppShell extends ConsumerWidget {
+class OmniXAppShell extends ConsumerStatefulWidget {
   const OmniXAppShell({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<OmniXAppShell> createState() => _OmniXAppShellState();
+}
+
+class _OmniXAppShellState extends ConsumerState<OmniXAppShell> {
+  int _lastTabIndex = 0;
+
+  String _contextualGreeting(String? userName) {
+    final hour = DateTime.now().hour;
+    final String base;
+    if (hour < 11) {
+      base = 'Selamat Pagi';
+    } else if (hour < 15) {
+      base = 'Selamat Siang';
+    } else if (hour < 19) {
+      base = 'Selamat Sore';
+    } else {
+      base = 'Selamat Malam';
+    }
+    if (userName != null && userName.trim().isNotEmpty) {
+      return '$base, ${userName.trim()}';
+    }
+    return base;
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final activeTab = ref.watch(activeTabProvider);
     final railCollapsed = ref.watch(railCollapsedProvider);
     final themeMode = ref.watch(themeModeProvider);
     final playerState = ref.watch(playerControllerProvider);
+    final engineState = ref.watch(audioEngineProvider);
     final controller = ref.read(playerControllerProvider.notifier);
+    final searchQuery = ref.watch(searchQueryProvider);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+
+    final isForward = activeTab.index >= _lastTabIndex;
+    _lastTabIndex = activeTab.index;
 
     final width = MediaQuery.sizeOf(context).width;
     final isMobile = width < OmniXTokens.breakpointTablet;
     final isDesktop = width >= OmniXTokens.breakpointDesktop;
     final hasActiveTrack = playerState.currentTrack != null;
+    final showMiniPlayer = hasActiveTrack &&
+        !(activeTab == AppTab.cari && searchQuery.trim().isNotEmpty);
 
     // Pemutar fullscreen benar-benar tampil hanya kalau flag terbuka DAN
     // ada lagu aktif (kondisi yang sama dengan overlay di bawah).
@@ -115,10 +149,12 @@ class OmniXAppShell extends ConsumerWidget {
             children: [
             Scaffold(
               appBar: AppBar(
-                backgroundColor: scheme.surface,
+                backgroundColor: Colors.transparent,
                 surfaceTintColor: Colors.transparent,
                 elevation: 0,
-                titleSpacing: 16,
+                centerTitle: isMobile,
+                titleSpacing: isMobile ? 12 : 16,
+                leadingWidth: isMobile ? 56 : null,
                 leading: !isMobile
                     ? IconButton(
                         tooltip: railCollapsed
@@ -132,78 +168,77 @@ class OmniXAppShell extends ConsumerWidget {
                           railCollapsed ? Icons.menu_open : Icons.menu,
                         ),
                       )
-                    : null,
-                title: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(9),
-                      child: Image.asset(
-                        'assets/images/logo.png',
-                        width: 34,
-                        height: 34,
-                        fit: BoxFit.cover,
-                        semanticLabel: 'Logo OmniX',
-                        errorBuilder: (_, __, ___) => Container(
-                          width: 34,
-                          height: 34,
-                          decoration: BoxDecoration(
-                            color: scheme.primary,
-                            borderRadius: BorderRadius.circular(9),
+                    : const Padding(
+                        padding: EdgeInsets.only(left: 16),
+                        child: Center(child: _OmniXLogoBadge(size: 36)),
+                      ),
+                title: isMobile
+                    ? Text(
+                        activeTab == AppTab.beranda
+                            ? _contextualGreeting(engineState.userDisplayName)
+                            : 'OmniX',
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                      )
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const _OmniXLogoBadge(size: 34),
+                          const SizedBox(width: 10),
+                          Flexible(
+                            child: Text(
+                              'OmniX',
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleLarge,
+                            ),
                           ),
-                          child: const Icon(
-                            Icons.graphic_eq_rounded,
-                            color: Colors.white,
-                            size: 20,
-                          ),
+                        ],
+                      ),
+                actions: [
+                  SpringBubbleTap(
+                    enableRipple: false,
+                    child: IconButton(
+                      tooltip: themeMode == ThemeMode.dark
+                          ? 'Beralih ke Mode Terang'
+                          : 'Beralih ke Mode Gelap',
+                      onPressed: () {
+                        ref.read(themeModeProvider.notifier).state =
+                            themeMode == ThemeMode.dark
+                                ? ThemeMode.light
+                                : ThemeMode.dark;
+                      },
+                      icon: LiquidGlassBox(
+                        tier: GlassTier.glass3,
+                        borderRadius: 12,
+                        padding: const EdgeInsets.all(8),
+                        child: Icon(
+                          themeMode == ThemeMode.dark
+                              ? Icons.light_mode_outlined
+                              : Icons.dark_mode_outlined,
+                          size: 18,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      child: Text(
-                        'OmniX',
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                    ),
-                  ],
-                ),
-                // AppBar ramping: logo + judul + ganti tema saja.
-                // Antrean ada di mini player & pemutar; toggle kaca ada
-                // di Profil; Sesi Jam dihapus (butuh server).
-                actions: [
-                  IconButton(
-                    tooltip: themeMode == ThemeMode.dark
-                        ? 'Beralih ke Mode Terang'
-                        : 'Beralih ke Mode Gelap',
-                    onPressed: () {
-                      ref.read(themeModeProvider.notifier).state =
-                          themeMode == ThemeMode.dark
-                              ? ThemeMode.light
-                              : ThemeMode.dark;
-                    },
-                    icon: Icon(
-                      themeMode == ThemeMode.dark
-                          ? Icons.light_mode_outlined
-                          : Icons.dark_mode_outlined,
                     ),
                   ),
                   const SizedBox(width: 8),
                 ],
-                bottom: PreferredSize(
-                  preferredSize: const Size.fromHeight(1),
-                  child: Divider(
-                    height: 1,
-                    color: scheme.outline,
-                  ),
-                ),
+                bottom: isMobile
+                    ? null
+                    : PreferredSize(
+                        preferredSize: const Size.fromHeight(1),
+                        child: Divider(
+                          height: 1,
+                          color: scheme.outline,
+                        ),
+                      ),
               ),
               body: Row(
                 children: [
                   if (!isMobile) ...[
                     NavigationRail(
-                      backgroundColor: scheme.surface,
+                      backgroundColor: Colors.transparent,
                       extended: isDesktop && !railCollapsed,
                       selectedIndex: activeTab.index,
                       onDestinationSelected: (idx) {
@@ -247,12 +282,15 @@ class OmniXAppShell extends ConsumerWidget {
                       children: [
                         Positioned.fill(
                           child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 240),
+                            duration: reduceMotion
+                                ? Duration.zero
+                                : const Duration(milliseconds: 280),
                             switchInCurve: Curves.easeOutCubic,
                             switchOutCurve: Curves.easeInCubic,
                             transitionBuilder: (child, animation) {
+                              if (reduceMotion) return child;
                               final slide = Tween<Offset>(
-                                begin: const Offset(0.015, 0),
+                                begin: Offset(isForward ? 0.06 : -0.06, 0),
                                 end: Offset.zero,
                               ).animate(animation);
                               return FadeTransition(
@@ -274,13 +312,13 @@ class OmniXAppShell extends ConsumerWidget {
                         // player yang tampil di atas dan tetap bisa diketuk.
                         if (isMobile)
                           Positioned(
-                            left: 16,
-                            right: 16,
+                            left: 24,
+                            right: 24,
                             bottom: navBottomMargin,
                             child: Center(
                               child: ConstrainedBox(
                                 constraints:
-                                    const BoxConstraints(maxWidth: 420),
+                                    const BoxConstraints(maxWidth: 320),
                                 child: _FloatingPillBottomNavbar(
                                   activeTab: activeTab,
                                   onSelectTab: (tab) {
@@ -291,7 +329,7 @@ class OmniXAppShell extends ConsumerWidget {
                               ),
                             ),
                           ),
-                        if (hasActiveTrack)
+                        if (showMiniPlayer)
                           Positioned(
                             left: isMobile ? 12 : 24,
                             right: isMobile ? 12 : 24,
@@ -339,6 +377,50 @@ class OmniXAppShell extends ConsumerWidget {
   }
 }
 
+class _OmniXLogoBadge extends StatelessWidget {
+  final double size;
+
+  const _OmniXLogoBadge({required this.size});
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: Image.asset(
+        'assets/images/logo.png',
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        semanticLabel: 'Logo OmniX',
+        errorBuilder: (_, __, ___) => Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFF4338CA), Color(0xFF06B6D4)],
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFF4338CA).withValues(alpha: 0.35),
+                blurRadius: 12,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Icon(
+            Icons.music_note_rounded,
+            color: Colors.white,
+            size: size * 0.56,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _FloatingPillBottomNavbar extends StatelessWidget {
   final AppTab activeTab;
   final ValueChanged<AppTab> onSelectTab;
@@ -348,35 +430,47 @@ class _FloatingPillBottomNavbar extends StatelessWidget {
     required this.onSelectTab,
   });
 
-  static const List<(AppTab, String, IconData)> _items = [
-    (AppTab.beranda, 'Beranda', Icons.home_rounded),
-    (AppTab.cari, 'Cari', Icons.search_rounded),
-    (AppTab.koleksi, 'Koleksi', Icons.library_music_rounded),
-    (AppTab.profil, 'Profil', Icons.person_rounded),
+  static const List<(AppTab, String, IconData, IconData)> _items = [
+    (AppTab.beranda, 'Beranda', Icons.home_outlined, Icons.home_rounded),
+    (AppTab.cari, 'Cari', Icons.search_outlined, Icons.search_rounded),
+    (
+      AppTab.koleksi,
+      'Koleksi',
+      Icons.library_music_outlined,
+      Icons.library_music_rounded,
+    ),
+    (
+      AppTab.profil,
+      'Profil',
+      Icons.person_outline_rounded,
+      Icons.person_rounded,
+    ),
   ];
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final activeIdx = activeTab.index.clamp(0, _items.length - 1);
 
-    return LiquidGlassBox(
-      tier: GlassTier.glass1,
-      borderRadius: OmniXTokens.radiusNavbar,
+    return ElasticSlidingBubbleBar(
+      itemCount: _items.length,
+      selectedIndex: activeIdx,
+      bubbleColor: scheme.primary,
+      glassTier: GlassTier.glass1,
       elevatedShadow: true,
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceAround,
-        children: [
-          for (final (tab, label, icon) in _items)
-            _PillNavDestination(
-              label: label,
-              icon: icon,
-              selected: activeTab == tab,
-              scheme: scheme,
-              onTap: () => onSelectTab(tab),
-            ),
-        ],
-      ),
+      height: OmniXTokens.minTouchTarget,
+      onSelect: (idx) => onSelectTab(_items[idx].$1),
+      itemBuilder: (context, idx, isSelected, hopAnimation) {
+        final (tab, label, icon, selectedIcon) = _items[idx];
+        return _PillNavDestination(
+          label: label,
+          icon: isSelected ? selectedIcon : icon,
+          selected: isSelected,
+          scheme: scheme,
+          hopAnimation: hopAnimation,
+          onTap: () => onSelectTab(tab),
+        );
+      },
     );
   }
 }
@@ -386,6 +480,7 @@ class _PillNavDestination extends StatelessWidget {
   final IconData icon;
   final bool selected;
   final ColorScheme scheme;
+  final Animation<double> hopAnimation;
   final VoidCallback onTap;
 
   const _PillNavDestination({
@@ -393,6 +488,7 @@ class _PillNavDestination extends StatelessWidget {
     required this.icon,
     required this.selected,
     required this.scheme,
+    required this.hopAnimation,
     required this.onTap,
   });
 
@@ -402,44 +498,35 @@ class _PillNavDestination extends StatelessWidget {
       button: true,
       selected: selected,
       label: 'Tab $label',
-      child: InkWell(
-        mouseCursor: SystemMouseCursors.click,
-        borderRadius: BorderRadius.circular(OmniXTokens.radiusPill),
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
-          constraints: const BoxConstraints(
-            minHeight: OmniXTokens.minTouchTarget,
-            minWidth: 72,
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          decoration: BoxDecoration(
-            color: selected
-                ? scheme.primary.withValues(alpha: 0.25)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(OmniXTokens.radiusPill),
-            border: selected ? Border.all(color: scheme.primary) : null,
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                icon,
-                size: 20,
-                color: selected ? scheme.primary : scheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  color: selected ? scheme.onSurface : scheme.onSurfaceVariant,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  fontSize: 12.5,
+      child: Tooltip(
+        message: label,
+        child: InkWell(
+          mouseCursor: SystemMouseCursors.click,
+          borderRadius: BorderRadius.circular(OmniXTokens.radiusPill),
+          onTap: onTap,
+          child: SizedBox(
+            height: OmniXTokens.minTouchTarget,
+            child: Center(
+              child: AnimatedBuilder(
+                animation: hopAnimation,
+                builder: (context, child) {
+                  final hop = selected ? hopAnimation.value : 0.0;
+                  final dy = -3.0 * hop;
+                  final scale = selected
+                      ? (1.06 + 0.08 * hop.clamp(0.0, 1.0))
+                      : 1.0;
+                  return Transform.translate(
+                    offset: Offset(0, dy),
+                    child: Transform.scale(scale: scale, child: child),
+                  );
+                },
+                child: Icon(
+                  icon,
+                  size: 22,
+                  color: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
                 ),
               ),
-            ],
+            ),
           ),
         ),
       ),

@@ -1,10 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../providers/app_providers.dart';
-import '../../providers/like_flow.dart';
 import '../../theme/omnix_theme.dart';
+import 'bubble_motion.dart';
 import 'liquid_glass_box.dart';
-import 'like_plus_button.dart';
 import 'queue_sheet.dart';
 import 'sleep_timer_sheet.dart';
 import 'track_artwork.dart';
@@ -28,15 +27,14 @@ class _StickyMiniPlayerState extends ConsumerState<StickyMiniPlayer> {
     }
 
     final controller = ref.read(playerControllerProvider.notifier);
-    final library = ref.watch(libraryProvider);
-    final engine = ref.watch(audioEngineProvider);
-    final isLiked = library.isLiked(track.videoId);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    const pillAccent = Color(0xFF7C5CFF);
 
     return Semantics(
       container: true,
-      label: 'Pemutar mini melayang: ${track.title} oleh ${track.artistLine}. Ketuk untuk membuka layar Sedang Diputar.',
+      label:
+          'Pemutar mini melayang: ${track.title} oleh ${track.artistLine}. Ketuk untuk membuka layar Sedang Diputar.',
       child: GestureDetector(
         onTap: controller.openFullscreen,
         onVerticalDragEnd: (details) {
@@ -55,179 +53,195 @@ class _StickyMiniPlayerState extends ConsumerState<StickyMiniPlayer> {
               },
             ),
           },
-          child: LiquidGlassBox(
-            tier: GlassTier.glass1,
-            borderRadius: OmniXTokens.radiusMiniPlayer,
-            elevatedShadow: true,
-            child: Container(
-              decoration: _isFocused
-                  ? BoxDecoration(
-                      border: Border.all(color: scheme.tertiary, width: 2),
-                      borderRadius: BorderRadius.circular(
-                        OmniXTokens.radiusMiniPlayer,
+          child: SpringPillSettle(
+            triggerKey: track.videoId,
+            child: LiquidGlassBox(
+              tier: GlassTier.glass1,
+              borderRadius: OmniXTokens.radiusPill,
+              elevatedShadow: true,
+              child: Container(
+                decoration: _isFocused
+                    ? BoxDecoration(
+                        border: Border.all(color: scheme.tertiary, width: 2),
+                        borderRadius: BorderRadius.circular(
+                          OmniXTokens.radiusPill,
+                        ),
+                      )
+                    : null,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                child: Row(
+                  children: [
+                    ClipOval(
+                      child: TrackArtwork(
+                        track: track,
+                        size: 42,
+                        borderRadius: 21,
                       ),
-                    )
-                  : null,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
                     ),
-                    child: Row(
-                      children: [
-                        TrackArtwork(
-                          track: track,
-                          size: 48,
-                          borderRadius: OmniXTokens.radiusThumb,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                track.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.titleMedium,
-                              ),
-                              const SizedBox(height: 2),
-                              Row(
-                                children: [
-                                  Icon(
-                                    Icons.speaker_group_outlined,
-                                    size: 13,
-                                    color: scheme.secondary,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Expanded(
-                                    child: Text(
-                                      playerState.isLoadingTrack
-                                          ? 'Memuat Lossless stream...'
-                                          : '${track.artistLine} · ${engine.activeDeviceName}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.bodyMedium,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                        PopupMenuButton<String>(
-                          tooltip: 'Opsi Pemutaran (Titik 3)',
-                          icon: Icon(
-                            Icons.more_vert_rounded,
-                            color: playerState.isSleepTimerActive
-                                ? scheme.secondary
-                                : scheme.onSurfaceVariant,
-                            size: 20,
-                          ),
-                          onSelected: (action) {
-                            if (action == 'sleep_timer') {
-                              showSleepTimerDialog(context, ref);
-                            } else if (action == 'queue') {
-                              showQueueManagerSheet(context, ref);
-                            } else if (action == 'radio') {
-                              controller.startSongRadio(track.videoId);
-                            }
-                          },
-                          itemBuilder: (_) => [
-                            PopupMenuItem(
-                              value: 'sleep_timer',
-                              child: ListTile(
-                                dense: true,
-                                contentPadding: EdgeInsets.zero,
-                                leading: Icon(
-                                  Icons.bedtime_outlined,
-                                  color: playerState.isSleepTimerActive
-                                      ? scheme.secondary
-                                      : null,
-                                ),
-                                title: Text(
-                                  playerState.isSleepTimerActive
-                                      ? 'Sleep Timer (${playerState.formattedSleepTimer})'
-                                      : 'Sleep Timer',
-                                ),
-                              ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            track.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
                             ),
-                            PopupMenuItem(
-                              value: 'queue',
-                              child: ListTile(
-                                dense: true,
-                                contentPadding: EdgeInsets.zero,
-                                leading: const Icon(Icons.queue_music_rounded),
-                                title: Text(
-                                  'Antrean (${playerState.queue.length})',
-                                ),
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: 'radio',
-                              child: ListTile(
-                                dense: true,
-                                contentPadding: EdgeInsets.zero,
-                                leading: Icon(Icons.radio_rounded),
-                                title: Text('Mulai Radio Lagu'),
-                              ),
-                            ),
-                          ],
-                        ),
-                        LikeHeartButton(
-                          isLiked: isLiked,
-                          trackTitle: track.title,
-                          onToggle: () => LikeFlow.toggleLikeWithResult(
-                            ref,
-                            track,
-                            context: context,
                           ),
+                          const SizedBox(height: 1),
+                          Text(
+                            playerState.isLoadingTrack
+                                ? 'Memuat audio...'
+                                : track.artistLine,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontSize: 11.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    SpringBubbleTap(
+                      enableRipple: false,
+                      child: IconButton(
+                        tooltip: 'Lagu sebelumnya',
+                        constraints: const BoxConstraints(
+                          minWidth: 36,
+                          minHeight: 40,
                         ),
-                        IconButton(
-                          tooltip: playerState.isPlaying ? 'Jeda lagu' : 'Putar lagu',
-                          onPressed: playerState.isLoadingTrack
+                        padding: EdgeInsets.zero,
+                        onPressed: controller.skipPrevious,
+                        icon: Icon(
+                          Icons.skip_previous_rounded,
+                          color: scheme.onSurface,
+                          size: 22,
+                        ),
+                      ),
+                    ),
+                    SpringBubbleTap(
+                      rippleColor: pillAccent,
+                      child: SizedBox(
+                        width: 40,
+                        height: 40,
+                        child: FilledButton(
+                          style: FilledButton.styleFrom(
+                            shape: const CircleBorder(),
+                            padding: EdgeInsets.zero,
+                            backgroundColor: pillAccent,
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: playerState.showPlaySpinner
                               ? null
                               : controller.togglePlayPause,
-                          icon: playerState.isLoadingTrack
-                              ? SizedBox(
-                                  width: 20,
-                                  height: 20,
+                          child: playerState.showPlaySpinner
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
                                   child: CircularProgressIndicator(
-                                    strokeWidth: 2.2,
-                                    color: scheme.secondary,
+                                    strokeWidth: 2,
+                                    color: Colors.white,
                                   ),
                                 )
                               : Icon(
                                   playerState.isPlaying
-                                      ? Icons.pause_circle_filled_rounded
-                                      : Icons.play_circle_fill_rounded,
-                                  color: scheme.secondary,
-                                  size: 32,
+                                      ? Icons.pause_rounded
+                                      : Icons.play_arrow_rounded,
+                                  size: 22,
+                                  semanticLabel:
+                                      playerState.isPlaying ? 'Jeda' : 'Putar',
                                 ),
                         ),
-                        IconButton(
-                          tooltip: 'Lagu berikutnya',
-                          onPressed: controller.skipNext,
-                          icon: Icon(
-                            Icons.skip_next_rounded,
-                            color: scheme.onSurface,
-                            size: 26,
+                      ),
+                    ),
+                    SpringBubbleTap(
+                      enableRipple: false,
+                      child: IconButton(
+                        tooltip: 'Lagu berikutnya',
+                        constraints: const BoxConstraints(
+                          minWidth: 36,
+                          minHeight: 40,
+                        ),
+                        padding: EdgeInsets.zero,
+                        onPressed: controller.skipNext,
+                        icon: Icon(
+                          Icons.skip_next_rounded,
+                          color: scheme.onSurface,
+                          size: 22,
+                        ),
+                      ),
+                    ),
+                    PopupMenuButton<String>(
+                      tooltip: 'Opsi Pemutaran (Titik 3)',
+                      constraints: const BoxConstraints(
+                        minWidth: 34,
+                        minHeight: 40,
+                      ),
+                      padding: EdgeInsets.zero,
+                      icon: Icon(
+                        Icons.more_vert_rounded,
+                        color: playerState.isSleepTimerActive
+                            ? scheme.secondary
+                            : scheme.onSurfaceVariant,
+                        size: 20,
+                      ),
+                      onSelected: (action) {
+                        if (action == 'sleep_timer') {
+                          showSleepTimerDialog(context, ref);
+                        } else if (action == 'queue') {
+                          showQueueManagerSheet(context, ref);
+                        } else if (action == 'radio') {
+                          controller.startSongRadio(track.videoId);
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'sleep_timer',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(
+                              Icons.bedtime_outlined,
+                              color: playerState.isSleepTimerActive
+                                  ? scheme.secondary
+                                  : null,
+                            ),
+                            title: Text(
+                              playerState.isSleepTimerActive
+                                  ? 'Sleep Timer (${playerState.formattedSleepTimer})'
+                                  : 'Sleep Timer',
+                            ),
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'queue',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: const Icon(Icons.queue_music_rounded),
+                            title: Text(
+                              'Antrean (${playerState.queue.length})',
+                            ),
+                          ),
+                        ),
+                        const PopupMenuItem(
+                          value: 'radio',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.radio_rounded),
+                            title: Text('Mulai Radio Lagu'),
                           ),
                         ),
                       ],
                     ),
-                  ),
-                  LinearProgressIndicator(
-                    value: playerState.progressFraction,
-                    minHeight: 2.5,
-                    backgroundColor: scheme.outline.withValues(alpha: 0.4),
-                    valueColor: AlwaysStoppedAnimation<Color>(scheme.secondary),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

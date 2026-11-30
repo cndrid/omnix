@@ -6,6 +6,7 @@ import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
@@ -29,26 +30,14 @@ data class DartPlaybackState(
     val processingState: String,
     val positionMs: Long,
     val bufferedPositionMs: Long,
+    val speed: Float = 1.0f,
 )
 
 /**
- * Player Media3 yang TIDAK memutar audio sendiri — ia hanya mencerminkan
- * state pemutar Dart (just_audio lewat OmniXAudioHandler) supaya
- * MediaSession / notifikasi media sistem menampilkan judul, posisi, dan
- * tombol yang benar, dan supaya ketukan tombol media bisa diteruskan
- * kembali ke Dart lewat [Media3Bridge.sendToDart].
- *
- * Kenapa cermin, bukan ExoPlayer: audio tetap dipegang just_audio di Dart
- * (cache lokal, auto-recovery, lewati segmen sponsor). Kalau Media3 ikut
- * memutar audio, ada dua pemutar yang berebut audio focus. Jadi player ini
- * adalah [SimpleBasePlayer]: Media3 yang mengurus listener, timeline, dan
- * notifikasi — kita hanya menyuplai state lewat [getState] dan meneruskan
- * perintah pengguna ke Dart lewat handler `handle*`.
- *
- * Semua update state masuk lewat [updateState]/[updateMediaItem]/
- * [updateQueue] di thread aplikasi (main looper); kalau dipanggil dari
- * thread lain, dilempar ke main thread dulu — SimpleBasePlayer menuntut
- * semua akses dari thread looper-nya.
+ * Player Media3 yang tidak memutar audio sendiri, hanya mencerminkan
+ * state pemutar Dart (just_audio lewat OmniXAudioHandler) agar
+ * MediaSession / notifikasi media sistem menampilkan judul, cover,
+ * progress seek bar, dan tombol next/prev/play/pause yang benar.
  */
 @OptIn(UnstableApi::class)
 class DartMirroringPlayer(
@@ -71,8 +60,11 @@ class DartMirroringPlayer(
             .add(Player.COMMAND_PLAY_PAUSE)
             .add(Player.COMMAND_PREPARE)
             .add(Player.COMMAND_STOP)
+            .add(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)
             .add(Player.COMMAND_SEEK_TO_NEXT)
+            .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
             .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
             .add(Player.COMMAND_SEEK_BACK)
             .add(Player.COMMAND_SEEK_FORWARD)
             .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
@@ -113,8 +105,6 @@ class DartMirroringPlayer(
         val (items, currentIndex) = currentPlaylist()
         val playlist = items.mapIndexed { index, dartItem -> dartItem.toMediaItemData(index) }
 
-        // SimpleBasePlayer.State hanya mengizinkan playlist kosong di
-        // STATE_IDLE / STATE_ENDED — paksa IDLE kalau belum ada lagu.
         var playbackState =
             when (state.processingState) {
                 "loading", "buffering" -> Player.STATE_BUFFERING
@@ -125,20 +115,18 @@ class DartMirroringPlayer(
         if (playlist.isEmpty() && playbackState != Player.STATE_ENDED) {
             playbackState = Player.STATE_IDLE
         }
-        // isLoading hanya boleh di luar STATE_IDLE / STATE_ENDED.
         val isLoading =
-            playbackState == Player.STATE_BUFFERING &&
+            !state.playing &&
+                playbackState == Player.STATE_BUFFERING &&
                 (state.processingState == "loading" || state.processingState == "buffering")
 
-        // Posisi TIME_UNSET kalau belum ada lagu (State menolak posisi
-        // konkret tanpa timeline); kalau durasi diketahui, jepit posisi
-        // supaya posisi ekstrapolasi tidak melewati ujung lagu.
         val durationMs = items.getOrNull(currentIndex)?.durationMs
+        val validDurationMs = if (durationMs != null && durationMs > 0L) durationMs else null
         val positionMs =
             if (playlist.isEmpty()) {
                 C.TIME_UNSET
-            } else if (durationMs != null) {
-                state.positionMs.coerceIn(0L, durationMs)
+            } else if (validDurationMs != null) {
+                state.positionMs.coerceIn(0L, validDurationMs)
             } else {
                 state.positionMs.coerceAtLeast(0L)
             }
@@ -156,13 +144,12 @@ class DartMirroringPlayer(
                 Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
             )
             .setPlaybackState(playbackState)
+            .setPlaybackParameters(PlaybackParameters(state.speed.coerceAtLeast(0.1f)))
             .setIsLoading(isLoading)
             .setPlaylist(playlist)
             .setCurrentMediaItemIndex(
                 if (playlist.isEmpty()) C.INDEX_UNSET else currentIndex,
             )
-            // Posisi long di sini otomatis jadi PositionSupplier yang
-            // mengekstrapolasi saat memutar (playWhenReady + STATE_READY).
             .setContentPositionMs(positionMs)
             .setContentBufferedPositionMs(
                 SimpleBasePlayer.PositionSupplier.getConstant(bufferedMs),
@@ -179,27 +166,16 @@ class DartMirroringPlayer(
             .build()
     }
 
-    /**
-     * Tombol putar/jeda notifikasi: teruskan ke Dart, jangan ubah state
-     * lokal — state yang tampil selalu cermin Dart, jadi kalau Dart gagal
-     * memutar (mis. stream error), notifikasi ikut terkoreksi lewat
-     * updateState berikutnya, bukan menampilkan status palsu.
-     */
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         Media3Bridge.sendToDart(if (playWhenReady) "play" else "pause")
         return Futures.immediateVoidFuture()
     }
 
     override fun handlePrepare(): ListenableFuture<*> {
-        // Tidak ada yang perlu disiapkan di sisi native: sumber audio
-        // dipegang Dart. Kembalikan langsung; perintah play yang menyusul
-        // akan diteruskan lewat handleSetPlayWhenReady.
         return Futures.immediateVoidFuture()
     }
 
     override fun handleStop(): ListenableFuture<*> {
-        // Tidak ada perintah 'stop' di kontrak MethodChannel — jeda saja
-        // (audio berhenti, notifikasi tetap ada supaya bisa lanjut lagi).
         Media3Bridge.sendToDart("pause")
         return Futures.immediateVoidFuture()
     }
@@ -210,8 +186,18 @@ class DartMirroringPlayer(
         seekCommand: Int,
     ): ListenableFuture<*> {
         when (seekCommand) {
-            Player.COMMAND_SEEK_TO_NEXT -> Media3Bridge.sendToDart("skipToNext")
-            Player.COMMAND_SEEK_TO_PREVIOUS -> Media3Bridge.sendToDart("skipToPrevious")
+            Player.COMMAND_SEEK_TO_NEXT,
+            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+            -> Media3Bridge.sendToDart("skipToNext")
+
+            Player.COMMAND_SEEK_TO_PREVIOUS,
+            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+            -> Media3Bridge.sendToDart("skipToPrevious")
+
+            Player.COMMAND_SEEK_TO_DEFAULT_POSITION -> {
+                Media3Bridge.sendToDart("seekTo", mapOf("positionMs" to 0L))
+            }
+
             Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
             Player.COMMAND_SEEK_BACK,
             Player.COMMAND_SEEK_FORWARD,
@@ -220,9 +206,7 @@ class DartMirroringPlayer(
                     Media3Bridge.sendToDart("seekTo", mapOf("positionMs" to positionMs))
                 }
             }
-            // COMMAND_SEEK_TO_MEDIA_ITEM tidak diiklankan di
-            // availableCommands (Dart tidak punya perintah "putar indeks
-            // antrean ke-N"), jadi tidak seharusnya sampai ke sini.
+
             else -> Unit
         }
         return Futures.immediateVoidFuture()
@@ -238,11 +222,6 @@ class DartMirroringPlayer(
         }
     }
 
-    /**
-     * Playlist yang ditampilkan di session: antrean Dart kalau ada;
-     * kalau lagu yang sedang diputar tidak ada di antrean, taruh di depan
-     * supaya notifikasi menampilkan lagu yang benar, bukan lagu lain.
-     */
     private fun currentPlaylist(): Pair<List<DartMediaItem>, Int> {
         val queueItems = queue
         val current = currentItem
@@ -258,7 +237,10 @@ class DartMirroringPlayer(
             else -> {
                 val index = queueItems.indexOfFirst { it.id == current.id }
                 if (index >= 0) {
-                    queueItems to index
+                    // Pastikan durasi / metadata terbaru dari currentItem dipakai.
+                    val merged = queueItems.toMutableList()
+                    merged[index] = current
+                    merged to index
                 } else {
                     listOf(current) + queueItems to 0
                 }
@@ -267,7 +249,8 @@ class DartMirroringPlayer(
     }
 
     private fun DartMediaItem.toMediaItemData(index: Int): SimpleBasePlayer.MediaItemData {
-        val durationUs = durationMs?.let { it * 1000 } ?: C.TIME_UNSET
+        val durationUs =
+            if (durationMs != null && durationMs > 0L) durationMs * 1000L else C.TIME_UNSET
         val mediaItem =
             MediaItem.Builder()
                 .setMediaId(id)

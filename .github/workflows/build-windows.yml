@@ -1,0 +1,93 @@
+name: Build Windows Release
+
+on:
+  push:
+    paths:
+      - '.github/workflows/build-windows.yml'
+      - 'omniX-app/windows/installer/omnix_setup.iss'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Flutter 3.50.0
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.0'
+          channel: stable
+
+      - name: Install dependencies
+        working-directory: omniX-app
+        run: flutter pub get
+
+      - name: Build Windows release (.exe)
+        working-directory: omniX-app
+        run: >
+          flutter build windows --release
+          --dart-define=SPOTIFY_CLIENT_ID=${{ secrets.SPOTIFY_CLIENT_ID }}
+          --dart-define=SPOTIFY_CLIENT_SECRET=${{ secrets.SPOTIFY_CLIENT_SECRET }}
+
+      - name: Package portable Windows release folder (.zip)
+        working-directory: omniX-app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "build\windows\installer" | Out-Null
+          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "build\windows\installer\OmniX-Windows-Portable.zip" -Force
+          if (-not (Test-Path "build\windows\installer\OmniX-Windows-Portable.zip")) {
+            throw "Gagal membuat OmniX-Windows-Portable.zip"
+          }
+
+      - name: Build Windows installer (OmniX-Setup.exe)
+        working-directory: omniX-app
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+          if (-not $iscc) {
+            foreach ($candidate in @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $candidate) {
+                $iscc = $candidate
+                break
+              }
+            }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "windows\installer\omnix_setup.iss"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "build\windows\installer\OmniX-Setup.exe")) {
+            throw "Gagal membuat OmniX-Setup.exe"
+          }
+
+      - name: Package MSIX installer (.msix)
+        working-directory: omniX-app
+        continue-on-error: true
+        run: dart run msix:create --build-windows false
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OmniX-Windows-Release
+          path: |
+            omniX-app/build/windows/installer/OmniX-Setup.exe
+            omniX-app/build/windows/installer/OmniX-Windows-Portable.zip
+            omniX-app/build/windows/x64/runner/Release/*.msix
+
+      - name: Publish Windows Release as GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows-build-${{ github.run_number }}
+          name: OmniX Windows Release build ${{ github.run_number }}
+          files: |
+            omniX-app/build/windows/installer/OmniX-Setup.exe
+            omniX-app/build/windows/installer/OmniX-Windows-Portable.zip
+            omniX-app/build/windows/x64/runner/Release/*.msix

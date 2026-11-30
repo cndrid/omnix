@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show User;
 
 import '../../design/omni_x_bottom_sheet.dart';
 import '../../design/omni_x_button.dart';
@@ -48,6 +51,17 @@ class _LoginSheetFormState extends ConsumerState<_LoginSheetForm> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _obscurePassword = true;
+  bool _handledLoginPop = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        ref.read(authControllerProvider.notifier).resetState();
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -64,7 +78,10 @@ class _LoginSheetFormState extends ConsumerState<_LoginSheetForm> {
         );
     if (!mounted) return;
     final state = ref.read(authControllerProvider);
-    if (state.status == AuthStatus.success) {
+    if (!_handledLoginPop &&
+        state.status == AuthStatus.success &&
+        !state.needsEmailConfirmation) {
+      _handledLoginPop = true;
       Navigator.of(context).pop();
       widget.onLoggedIn?.call();
     }
@@ -90,108 +107,192 @@ class _LoginSheetFormState extends ConsumerState<_LoginSheetForm> {
     final authState = ref.watch(authControllerProvider);
     final isLoading = authState.isLoading;
 
-    return Form(
-      key: _formKey,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'Masuk supaya lagu yang kamu sukai, playlist, dan riwayat '
-              'tersimpan di akun kamu dan bisa dipakai di perangkat lain.',
-              style: TextStyle(
-                color: scheme.onSurfaceVariant,
-                fontSize: OmniXTokens.typeBase,
-              ),
-            ),
-            const SizedBox(height: 20),
-            TextFormField(
-              controller: _emailController,
-              keyboardType: TextInputType.emailAddress,
-              textInputAction: TextInputAction.next,
-              autocorrect: false,
-              enabled: !isLoading,
-              decoration: const InputDecoration(
-                labelText: 'Email',
-                hintText: 'nama@email.com',
-              ),
-              validator: (value) {
-                final email = value?.trim() ?? '';
-                if (email.isEmpty) {
-                  return 'Isi alamat email kamu.';
-                }
-                if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
-                  return 'Alamat email tidak valid.';
-                }
-                return null;
-              },
-            ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _passwordController,
-              obscureText: _obscurePassword,
-              textInputAction: TextInputAction.done,
-              enabled: !isLoading,
-              onFieldSubmitted: (_) => _submit(),
-              decoration: InputDecoration(
-                labelText: 'Kata sandi',
-                suffixIcon: IconButton(
-                  tooltip: _obscurePassword
-                      ? 'Tampilkan kata sandi'
-                      : 'Sembunyikan kata sandi',
-                  onPressed: () {
-                    setState(() => _obscurePassword = !_obscurePassword);
-                  },
-                  icon: Icon(
-                    _obscurePassword
-                        ? Icons.visibility_outlined
-                        : Icons.visibility_off_outlined,
-                  ),
+    ref.listen<AsyncValue<User?>>(authStateProvider, (previous, next) {
+      if (_handledLoginPop) return;
+      if (previous?.valueOrNull == null && next.valueOrNull != null) {
+        _handledLoginPop = true;
+        unawaited(
+          ref.read(authControllerProvider.notifier).syncProfileAfterOAuth(),
+        );
+        if (mounted) {
+          Navigator.of(context).pop();
+        }
+        widget.onLoggedIn?.call();
+      }
+    });
+
+    return SingleChildScrollView(
+      child: Form(
+        key: _formKey,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Masuk supaya lagu yang kamu sukai, playlist, dan riwayat '
+                'tersimpan di akun kamu dan bisa dipakai di perangkat lain.',
+                style: TextStyle(
+                  color: scheme.onSurfaceVariant,
+                  fontSize: OmniXTokens.typeBase,
                 ),
               ),
-              validator: (value) {
-                if (value == null || value.isEmpty) {
-                  return 'Isi kata sandi kamu.';
-                }
-                if (value.length < 6) {
-                  return 'Kata sandi minimal 6 karakter.';
-                }
-                return null;
-              },
-            ),
-            const SizedBox(height: 16),
-            if (authState.status == AuthStatus.error &&
-                authState.message != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 16),
-                child: Text(
-                  authState.message!,
-                  style: TextStyle(
-                    color: scheme.error,
-                    fontSize: OmniXTokens.typeSm,
+              const SizedBox(height: 20),
+              TextFormField(
+                controller: _emailController,
+                keyboardType: TextInputType.emailAddress,
+                textInputAction: TextInputAction.next,
+                autocorrect: false,
+                enabled: !isLoading,
+                decoration: const InputDecoration(
+                  labelText: 'Email',
+                  hintText: 'nama@email.com',
+                ),
+                validator: (value) {
+                  final email = value?.trim() ?? '';
+                  if (email.isEmpty) {
+                    return 'Isi alamat email kamu.';
+                  }
+                  if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
+                    return 'Alamat email tidak valid.';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _passwordController,
+                obscureText: _obscurePassword,
+                textInputAction: TextInputAction.done,
+                enabled: !isLoading,
+                onFieldSubmitted: (_) => _submit(),
+                decoration: InputDecoration(
+                  labelText: 'Kata sandi',
+                  suffixIcon: IconButton(
+                    tooltip: _obscurePassword
+                        ? 'Tampilkan kata sandi'
+                        : 'Sembunyikan kata sandi',
+                    onPressed: () {
+                      setState(() => _obscurePassword = !_obscurePassword);
+                    },
+                    icon: Icon(
+                      _obscurePassword
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
                   ),
                 ),
+                validator: (value) {
+                  if (value == null || value.isEmpty) {
+                    return 'Isi kata sandi kamu.';
+                  }
+                  if (value.length < 6) {
+                    return 'Kata sandi minimal 6 karakter.';
+                  }
+                  return null;
+                },
               ),
-            OmniXButton(
-              label: 'Masuk',
-              size: OmniXButtonSize.lg,
-              isLoading: isLoading,
-              onPressed: isLoading ? null : _submit,
-            ),
-            const SizedBox(height: 4),
-            TextButton(
-              onPressed: isLoading ? null : _openSignUp,
-              child: const Text('Belum punya akun? Daftar'),
-            ),
-            TextButton(
-              onPressed: isLoading
-                  ? null
-                  : () => Navigator.of(context).pop(),
-              child: const Text('Lanjutkan sebagai tamu'),
-            ),
-          ],
+              const SizedBox(height: 16),
+              if (authState.isInfoOnly && authState.message != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: Text(
+                    authState.message!,
+                    style: TextStyle(
+                      color: scheme.primary,
+                      fontSize: OmniXTokens.typeSm,
+                    ),
+                  ),
+                ),
+              if (authState.status == AuthStatus.error &&
+                  authState.message != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: Text(
+                    authState.message!,
+                    style: TextStyle(
+                      color: scheme.error,
+                      fontSize: OmniXTokens.typeSm,
+                    ),
+                  ),
+                ),
+              OmniXButton(
+                label: 'Masuk',
+                size: OmniXButtonSize.lg,
+                isLoading: isLoading,
+                onPressed: isLoading ? null : _submit,
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Divider(
+                      color: scheme.outline.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Text(
+                      'atau',
+                      style: TextStyle(
+                        color: scheme.onSurfaceVariant,
+                        fontSize: OmniXTokens.typeXs,
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: Divider(
+                      color: scheme.outline.withValues(alpha: 0.6),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: isLoading
+                          ? null
+                          : () => ref
+                              .read(authControllerProvider.notifier)
+                              .signInWithGoogle(),
+                      icon: const Icon(Icons.g_mobiledata_rounded, size: 22),
+                      label: const Text('Google'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: isLoading
+                          ? null
+                          : () => ref
+                              .read(authControllerProvider.notifier)
+                              .signInWithSpotify(),
+                      icon: const Icon(
+                        Icons.graphic_eq_rounded,
+                        size: 18,
+                        color: Color(0xFF1DB954),
+                      ),
+                      label: const Text('Spotify'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              TextButton(
+                onPressed: isLoading ? null : _openSignUp,
+                child: const Text('Belum punya akun? Daftar'),
+              ),
+              TextButton(
+                onPressed: isLoading
+                    ? null
+                    : () => Navigator.of(context).pop(),
+                child: const Text('Lanjutkan sebagai tamu'),
+              ),
+            ],
+          ),
         ),
       ),
     );

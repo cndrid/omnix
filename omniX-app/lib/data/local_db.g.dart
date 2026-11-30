@@ -1119,6 +1119,329 @@ class SettingsLocalCompanion extends UpdateCompanion<SettingLocal> {
   }
 }
 
+class $StreamUrlCacheLocalTable extends StreamUrlCacheLocal
+    with TableInfo<$StreamUrlCacheLocalTable, StreamUrlCacheEntry> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $StreamUrlCacheLocalTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _videoIdMeta =
+      const VerificationMeta('videoId');
+  @override
+  late final GeneratedColumn<String> videoId = GeneratedColumn<String>(
+      'video_id', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _candidatesJsonMeta =
+      const VerificationMeta('candidatesJson');
+  @override
+  late final GeneratedColumn<String> candidatesJson = GeneratedColumn<String>(
+      'candidates_json', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _expiresAtMsMeta =
+      const VerificationMeta('expiresAtMs');
+  @override
+  late final GeneratedColumn<int> expiresAtMs = GeneratedColumn<int>(
+      'expires_at_ms', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _cpnMeta = const VerificationMeta('cpn');
+  @override
+  late final GeneratedColumn<String> cpn = GeneratedColumn<String>(
+      'cpn', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _fetchedAtMsMeta =
+      const VerificationMeta('fetchedAtMs');
+  @override
+  late final GeneratedColumn<int> fetchedAtMs = GeneratedColumn<int>(
+      'fetched_at_ms', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  @override
+  List<GeneratedColumn> get $columns =>
+      [videoId, candidatesJson, expiresAtMs, cpn, fetchedAtMs];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'stream_url_cache_local';
+  @override
+  VerificationContext validateIntegrity(
+      Insertable<StreamUrlCacheEntry> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('video_id')) {
+      context.handle(_videoIdMeta,
+          videoId.isAcceptableOrUnknown(data['video_id']!, _videoIdMeta));
+    } else if (isInserting) {
+      context.missing(_videoIdMeta);
+    }
+    if (data.containsKey('candidates_json')) {
+      context.handle(
+          _candidatesJsonMeta,
+          candidatesJson.isAcceptableOrUnknown(
+              data['candidates_json']!, _candidatesJsonMeta));
+    } else if (isInserting) {
+      context.missing(_candidatesJsonMeta);
+    }
+    if (data.containsKey('expires_at_ms')) {
+      context.handle(
+          _expiresAtMsMeta,
+          expiresAtMs.isAcceptableOrUnknown(
+              data['expires_at_ms']!, _expiresAtMsMeta));
+    } else if (isInserting) {
+      context.missing(_expiresAtMsMeta);
+    }
+    if (data.containsKey('cpn')) {
+      context.handle(
+          _cpnMeta, cpn.isAcceptableOrUnknown(data['cpn']!, _cpnMeta));
+    }
+    if (data.containsKey('fetched_at_ms')) {
+      context.handle(
+          _fetchedAtMsMeta,
+          fetchedAtMs.isAcceptableOrUnknown(
+              data['fetched_at_ms']!, _fetchedAtMsMeta));
+    } else if (isInserting) {
+      context.missing(_fetchedAtMsMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {videoId};
+  @override
+  StreamUrlCacheEntry map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return StreamUrlCacheEntry(
+      videoId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}video_id'])!,
+      candidatesJson: attachedDatabase.typeMapping.read(
+          DriftSqlType.string, data['${effectivePrefix}candidates_json'])!,
+      expiresAtMs: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}expires_at_ms'])!,
+      cpn: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}cpn']),
+      fetchedAtMs: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}fetched_at_ms'])!,
+    );
+  }
+
+  @override
+  $StreamUrlCacheLocalTable createAlias(String alias) {
+    return $StreamUrlCacheLocalTable(attachedDatabase, alias);
+  }
+}
+
+class StreamUrlCacheEntry extends DataClass
+    implements Insertable<StreamUrlCacheEntry> {
+  final String videoId;
+  final String candidatesJson;
+  final int expiresAtMs;
+  final String? cpn;
+  final int fetchedAtMs;
+  const StreamUrlCacheEntry(
+      {required this.videoId,
+      required this.candidatesJson,
+      required this.expiresAtMs,
+      this.cpn,
+      required this.fetchedAtMs});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['video_id'] = Variable<String>(videoId);
+    map['candidates_json'] = Variable<String>(candidatesJson);
+    map['expires_at_ms'] = Variable<int>(expiresAtMs);
+    if (!nullToAbsent || cpn != null) {
+      map['cpn'] = Variable<String>(cpn);
+    }
+    map['fetched_at_ms'] = Variable<int>(fetchedAtMs);
+    return map;
+  }
+
+  StreamUrlCacheLocalCompanion toCompanion(bool nullToAbsent) {
+    return StreamUrlCacheLocalCompanion(
+      videoId: Value(videoId),
+      candidatesJson: Value(candidatesJson),
+      expiresAtMs: Value(expiresAtMs),
+      cpn: cpn == null && nullToAbsent ? const Value.absent() : Value(cpn),
+      fetchedAtMs: Value(fetchedAtMs),
+    );
+  }
+
+  factory StreamUrlCacheEntry.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return StreamUrlCacheEntry(
+      videoId: serializer.fromJson<String>(json['videoId']),
+      candidatesJson: serializer.fromJson<String>(json['candidatesJson']),
+      expiresAtMs: serializer.fromJson<int>(json['expiresAtMs']),
+      cpn: serializer.fromJson<String?>(json['cpn']),
+      fetchedAtMs: serializer.fromJson<int>(json['fetchedAtMs']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'videoId': serializer.toJson<String>(videoId),
+      'candidatesJson': serializer.toJson<String>(candidatesJson),
+      'expiresAtMs': serializer.toJson<int>(expiresAtMs),
+      'cpn': serializer.toJson<String?>(cpn),
+      'fetchedAtMs': serializer.toJson<int>(fetchedAtMs),
+    };
+  }
+
+  StreamUrlCacheEntry copyWith(
+          {String? videoId,
+          String? candidatesJson,
+          int? expiresAtMs,
+          Value<String?> cpn = const Value.absent(),
+          int? fetchedAtMs}) =>
+      StreamUrlCacheEntry(
+        videoId: videoId ?? this.videoId,
+        candidatesJson: candidatesJson ?? this.candidatesJson,
+        expiresAtMs: expiresAtMs ?? this.expiresAtMs,
+        cpn: cpn.present ? cpn.value : this.cpn,
+        fetchedAtMs: fetchedAtMs ?? this.fetchedAtMs,
+      );
+  StreamUrlCacheEntry copyWithCompanion(StreamUrlCacheLocalCompanion data) {
+    return StreamUrlCacheEntry(
+      videoId: data.videoId.present ? data.videoId.value : this.videoId,
+      candidatesJson: data.candidatesJson.present
+          ? data.candidatesJson.value
+          : this.candidatesJson,
+      expiresAtMs:
+          data.expiresAtMs.present ? data.expiresAtMs.value : this.expiresAtMs,
+      cpn: data.cpn.present ? data.cpn.value : this.cpn,
+      fetchedAtMs:
+          data.fetchedAtMs.present ? data.fetchedAtMs.value : this.fetchedAtMs,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('StreamUrlCacheEntry(')
+          ..write('videoId: $videoId, ')
+          ..write('candidatesJson: $candidatesJson, ')
+          ..write('expiresAtMs: $expiresAtMs, ')
+          ..write('cpn: $cpn, ')
+          ..write('fetchedAtMs: $fetchedAtMs')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(videoId, candidatesJson, expiresAtMs, cpn, fetchedAtMs);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is StreamUrlCacheEntry &&
+          other.videoId == this.videoId &&
+          other.candidatesJson == this.candidatesJson &&
+          other.expiresAtMs == this.expiresAtMs &&
+          other.cpn == this.cpn &&
+          other.fetchedAtMs == this.fetchedAtMs);
+}
+
+class StreamUrlCacheLocalCompanion
+    extends UpdateCompanion<StreamUrlCacheEntry> {
+  final Value<String> videoId;
+  final Value<String> candidatesJson;
+  final Value<int> expiresAtMs;
+  final Value<String?> cpn;
+  final Value<int> fetchedAtMs;
+  final Value<int> rowid;
+  const StreamUrlCacheLocalCompanion({
+    this.videoId = const Value.absent(),
+    this.candidatesJson = const Value.absent(),
+    this.expiresAtMs = const Value.absent(),
+    this.cpn = const Value.absent(),
+    this.fetchedAtMs = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  StreamUrlCacheLocalCompanion.insert({
+    required String videoId,
+    required String candidatesJson,
+    required int expiresAtMs,
+    this.cpn = const Value.absent(),
+    required int fetchedAtMs,
+    this.rowid = const Value.absent(),
+  })  : videoId = Value(videoId),
+        candidatesJson = Value(candidatesJson),
+        expiresAtMs = Value(expiresAtMs),
+        fetchedAtMs = Value(fetchedAtMs);
+  static Insertable<StreamUrlCacheEntry> custom({
+    Expression<String>? videoId,
+    Expression<String>? candidatesJson,
+    Expression<int>? expiresAtMs,
+    Expression<String>? cpn,
+    Expression<int>? fetchedAtMs,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (videoId != null) 'video_id': videoId,
+      if (candidatesJson != null) 'candidates_json': candidatesJson,
+      if (expiresAtMs != null) 'expires_at_ms': expiresAtMs,
+      if (cpn != null) 'cpn': cpn,
+      if (fetchedAtMs != null) 'fetched_at_ms': fetchedAtMs,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  StreamUrlCacheLocalCompanion copyWith(
+      {Value<String>? videoId,
+      Value<String>? candidatesJson,
+      Value<int>? expiresAtMs,
+      Value<String?>? cpn,
+      Value<int>? fetchedAtMs,
+      Value<int>? rowid}) {
+    return StreamUrlCacheLocalCompanion(
+      videoId: videoId ?? this.videoId,
+      candidatesJson: candidatesJson ?? this.candidatesJson,
+      expiresAtMs: expiresAtMs ?? this.expiresAtMs,
+      cpn: cpn ?? this.cpn,
+      fetchedAtMs: fetchedAtMs ?? this.fetchedAtMs,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (videoId.present) {
+      map['video_id'] = Variable<String>(videoId.value);
+    }
+    if (candidatesJson.present) {
+      map['candidates_json'] = Variable<String>(candidatesJson.value);
+    }
+    if (expiresAtMs.present) {
+      map['expires_at_ms'] = Variable<int>(expiresAtMs.value);
+    }
+    if (cpn.present) {
+      map['cpn'] = Variable<String>(cpn.value);
+    }
+    if (fetchedAtMs.present) {
+      map['fetched_at_ms'] = Variable<int>(fetchedAtMs.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('StreamUrlCacheLocalCompanion(')
+          ..write('videoId: $videoId, ')
+          ..write('candidatesJson: $candidatesJson, ')
+          ..write('expiresAtMs: $expiresAtMs, ')
+          ..write('cpn: $cpn, ')
+          ..write('fetchedAtMs: $fetchedAtMs, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -1127,12 +1450,19 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $RecentsLocalTable recentsLocal = $RecentsLocalTable(this);
   late final $QueueLocalTable queueLocal = $QueueLocalTable(this);
   late final $SettingsLocalTable settingsLocal = $SettingsLocalTable(this);
+  late final $StreamUrlCacheLocalTable streamUrlCacheLocal =
+      $StreamUrlCacheLocalTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
   @override
-  List<DatabaseSchemaEntity> get allSchemaEntities =>
-      [likedSongsLocal, recentsLocal, queueLocal, settingsLocal];
+  List<DatabaseSchemaEntity> get allSchemaEntities => [
+        likedSongsLocal,
+        recentsLocal,
+        queueLocal,
+        settingsLocal,
+        streamUrlCacheLocal
+      ];
 }
 
 typedef $$LikedSongsLocalTableCreateCompanionBuilder = LikedSongsLocalCompanion
@@ -1791,6 +2121,191 @@ typedef $$SettingsLocalTableProcessedTableManager = ProcessedTableManager<
     ),
     SettingLocal,
     PrefetchHooks Function()>;
+typedef $$StreamUrlCacheLocalTableCreateCompanionBuilder
+    = StreamUrlCacheLocalCompanion Function({
+  required String videoId,
+  required String candidatesJson,
+  required int expiresAtMs,
+  Value<String?> cpn,
+  required int fetchedAtMs,
+  Value<int> rowid,
+});
+typedef $$StreamUrlCacheLocalTableUpdateCompanionBuilder
+    = StreamUrlCacheLocalCompanion Function({
+  Value<String> videoId,
+  Value<String> candidatesJson,
+  Value<int> expiresAtMs,
+  Value<String?> cpn,
+  Value<int> fetchedAtMs,
+  Value<int> rowid,
+});
+
+class $$StreamUrlCacheLocalTableFilterComposer
+    extends Composer<_$AppDatabase, $StreamUrlCacheLocalTable> {
+  $$StreamUrlCacheLocalTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get videoId => $composableBuilder(
+      column: $table.videoId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get candidatesJson => $composableBuilder(
+      column: $table.candidatesJson,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get expiresAtMs => $composableBuilder(
+      column: $table.expiresAtMs, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get cpn => $composableBuilder(
+      column: $table.cpn, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get fetchedAtMs => $composableBuilder(
+      column: $table.fetchedAtMs, builder: (column) => ColumnFilters(column));
+}
+
+class $$StreamUrlCacheLocalTableOrderingComposer
+    extends Composer<_$AppDatabase, $StreamUrlCacheLocalTable> {
+  $$StreamUrlCacheLocalTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get videoId => $composableBuilder(
+      column: $table.videoId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get candidatesJson => $composableBuilder(
+      column: $table.candidatesJson,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get expiresAtMs => $composableBuilder(
+      column: $table.expiresAtMs, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get cpn => $composableBuilder(
+      column: $table.cpn, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get fetchedAtMs => $composableBuilder(
+      column: $table.fetchedAtMs, builder: (column) => ColumnOrderings(column));
+}
+
+class $$StreamUrlCacheLocalTableAnnotationComposer
+    extends Composer<_$AppDatabase, $StreamUrlCacheLocalTable> {
+  $$StreamUrlCacheLocalTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get videoId =>
+      $composableBuilder(column: $table.videoId, builder: (column) => column);
+
+  GeneratedColumn<String> get candidatesJson => $composableBuilder(
+      column: $table.candidatesJson, builder: (column) => column);
+
+  GeneratedColumn<int> get expiresAtMs => $composableBuilder(
+      column: $table.expiresAtMs, builder: (column) => column);
+
+  GeneratedColumn<String> get cpn =>
+      $composableBuilder(column: $table.cpn, builder: (column) => column);
+
+  GeneratedColumn<int> get fetchedAtMs => $composableBuilder(
+      column: $table.fetchedAtMs, builder: (column) => column);
+}
+
+class $$StreamUrlCacheLocalTableTableManager extends RootTableManager<
+    _$AppDatabase,
+    $StreamUrlCacheLocalTable,
+    StreamUrlCacheEntry,
+    $$StreamUrlCacheLocalTableFilterComposer,
+    $$StreamUrlCacheLocalTableOrderingComposer,
+    $$StreamUrlCacheLocalTableAnnotationComposer,
+    $$StreamUrlCacheLocalTableCreateCompanionBuilder,
+    $$StreamUrlCacheLocalTableUpdateCompanionBuilder,
+    (
+      StreamUrlCacheEntry,
+      BaseReferences<_$AppDatabase, $StreamUrlCacheLocalTable,
+          StreamUrlCacheEntry>
+    ),
+    StreamUrlCacheEntry,
+    PrefetchHooks Function()> {
+  $$StreamUrlCacheLocalTableTableManager(
+      _$AppDatabase db, $StreamUrlCacheLocalTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$StreamUrlCacheLocalTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$StreamUrlCacheLocalTableOrderingComposer(
+                  $db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$StreamUrlCacheLocalTableAnnotationComposer(
+                  $db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<String> videoId = const Value.absent(),
+            Value<String> candidatesJson = const Value.absent(),
+            Value<int> expiresAtMs = const Value.absent(),
+            Value<String?> cpn = const Value.absent(),
+            Value<int> fetchedAtMs = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              StreamUrlCacheLocalCompanion(
+            videoId: videoId,
+            candidatesJson: candidatesJson,
+            expiresAtMs: expiresAtMs,
+            cpn: cpn,
+            fetchedAtMs: fetchedAtMs,
+            rowid: rowid,
+          ),
+          createCompanionCallback: ({
+            required String videoId,
+            required String candidatesJson,
+            required int expiresAtMs,
+            Value<String?> cpn = const Value.absent(),
+            required int fetchedAtMs,
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              StreamUrlCacheLocalCompanion.insert(
+            videoId: videoId,
+            candidatesJson: candidatesJson,
+            expiresAtMs: expiresAtMs,
+            cpn: cpn,
+            fetchedAtMs: fetchedAtMs,
+            rowid: rowid,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (
+                    e.readTable<$StreamUrlCacheLocalTable, StreamUrlCacheEntry>(
+                        table),
+                    BaseReferences<_$AppDatabase, $StreamUrlCacheLocalTable,
+                        StreamUrlCacheEntry>(db, table, e)
+                  ))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$StreamUrlCacheLocalTableProcessedTableManager = ProcessedTableManager<
+    _$AppDatabase,
+    $StreamUrlCacheLocalTable,
+    StreamUrlCacheEntry,
+    $$StreamUrlCacheLocalTableFilterComposer,
+    $$StreamUrlCacheLocalTableOrderingComposer,
+    $$StreamUrlCacheLocalTableAnnotationComposer,
+    $$StreamUrlCacheLocalTableCreateCompanionBuilder,
+    $$StreamUrlCacheLocalTableUpdateCompanionBuilder,
+    (
+      StreamUrlCacheEntry,
+      BaseReferences<_$AppDatabase, $StreamUrlCacheLocalTable,
+          StreamUrlCacheEntry>
+    ),
+    StreamUrlCacheEntry,
+    PrefetchHooks Function()>;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -1803,4 +2318,6 @@ class $AppDatabaseManager {
       $$QueueLocalTableTableManager(_db, _db.queueLocal);
   $$SettingsLocalTableTableManager get settingsLocal =>
       $$SettingsLocalTableTableManager(_db, _db.settingsLocal);
+  $$StreamUrlCacheLocalTableTableManager get streamUrlCacheLocal =>
+      $$StreamUrlCacheLocalTableTableManager(_db, _db.streamUrlCacheLocal);
 }

@@ -17,6 +17,7 @@ class TrackTile extends ConsumerStatefulWidget {
   final VoidCallback onPlay;
   final Future<bool> Function()? onToggleLike;
   final VoidCallback? onToggleDownload;
+  final VoidCallback? onAddToQueue;
   /// Sembunyikan aksi baris (antrean/unduh/suka) untuk hasil semu seperti
   /// artis & playlist — mengetuknya membuka hasil, bukan memutar lagu.
   final bool showActions;
@@ -32,6 +33,7 @@ class TrackTile extends ConsumerStatefulWidget {
     required this.onPlay,
     this.onToggleLike,
     this.onToggleDownload,
+    this.onAddToQueue,
     this.showActions = true,
   });
 
@@ -83,18 +85,24 @@ class _TrackTileState extends ConsumerState<TrackTile> {
             duration: MediaQuery.disableAnimationsOf(context)
                 ? Duration.zero
                 : const Duration(milliseconds: 140),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
             decoration: BoxDecoration(
               color: widget.isActive
-                  ? scheme.surfaceContainerHighest
-                  : (_isHovered ? scheme.surfaceContainerHighest : scheme.surface),
-              borderRadius: BorderRadius.circular(OmniXTokens.radiusCard),
-              border: Border.all(
-                color: _isFocused
-                    ? scheme.tertiary
-                    : (widget.isActive ? scheme.primary : scheme.outline),
-                width: _isFocused || widget.isActive ? 2 : 1,
-              ),
+                  ? scheme.primary.withValues(alpha: 0.14)
+                  : (_isHovered
+                      ? scheme.surfaceContainerHighest.withValues(alpha: 0.55)
+                      : Colors.transparent),
+              borderRadius: _isFocused || widget.isActive
+                  ? BorderRadius.circular(10)
+                  : null,
+              border: _isFocused
+                  ? Border.all(color: scheme.tertiary, width: 2)
+                  : Border(
+                      bottom: BorderSide(
+                        color: scheme.outline.withValues(alpha: 0.35),
+                        width: 1,
+                      ),
+                    ),
             ),
             child: Row(
               children: [
@@ -267,18 +275,23 @@ class _TrackTileState extends ConsumerState<TrackTile> {
                         ),
                       );
                     } else if (action == 'queue') {
-                      ctrl.addToQueue(widget.track);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            'Ditambahkan ke antrean: ${widget.track.title}',
+                      if (widget.onAddToQueue != null) {
+                        widget.onAddToQueue?.call();
+                      } else {
+                        ctrl.addToQueue(widget.track);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Ditambahkan ke antrean: ${widget.track.title}',
+                            ),
+                            action: SnackBarAction(
+                              label: 'Lihat Antrean',
+                              onPressed: () =>
+                                  showQueueManagerSheet(context, ref),
+                            ),
                           ),
-                          action: SnackBarAction(
-                            label: 'Lihat Antrean',
-                            onPressed: () => showQueueManagerSheet(context, ref),
-                          ),
-                        ),
-                      );
+                        );
+                      }
                     } else if (action == 'view_queue') {
                       showQueueManagerSheet(context, ref);
                     }

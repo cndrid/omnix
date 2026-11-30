@@ -41,6 +41,23 @@ class SpotifyTrack {
       artists.isEmpty ? 'Artis Tidak Diketahui' : artists.join(', ');
 }
 
+/// Profil artis dari katalog Spotify (foto profil, genre, jumlah pengikut).
+class SpotifyArtist {
+  final String id;
+  final String name;
+  final String imageUrl;
+  final List<String> genres;
+  final int followers;
+
+  const SpotifyArtist({
+    required this.id,
+    required this.name,
+    this.imageUrl = '',
+    this.genres = const [],
+    this.followers = 0,
+  });
+}
+
 /// Klien Spotify Web API — Client Credentials flow saja.
 ///
 /// - Kunci dibaca dari `--dart-define=SPOTIFY_CLIENT_ID/SECRET` (build CI
@@ -67,6 +84,7 @@ class SpotifyService {
   String? _accessToken;
   DateTime? _expiresAt;
   Future<String>? _tokenFuture;
+  final Map<String, SpotifyArtist?> _artistCache = {};
 
   SpotifyService({http.Client? client})
       : _client = client ?? http.Client(),
@@ -191,18 +209,7 @@ class SpotifyService {
           .toList();
       final albumJson = item['album'] as Map<String, dynamic>?;
       final images = (albumJson?['images'] as List<dynamic>?) ?? const [];
-      var coverUrl = '';
-      var widest = -1;
-      for (final rawImage in images) {
-        final image = rawImage as Map<String, dynamic>?;
-        if (image == null) continue;
-        final url = image['url'] as String?;
-        final width = (image['width'] as num?)?.toInt() ?? 0;
-        if (url != null && url.isNotEmpty && width >= widest) {
-          coverUrl = url;
-          widest = width;
-        }
-      }
+      final coverUrl = _pickLargestImageUrl(images);
       out.add(SpotifyTrack(
         id: id,
         title: name,
@@ -214,5 +221,94 @@ class SpotifyService {
       ));
     }
     return out;
+  }
+
+  static String _pickLargestImageUrl(List<dynamic> images) {
+    var coverUrl = '';
+    var widest = -1;
+    for (final rawImage in images) {
+      final image = rawImage as Map<String, dynamic>?;
+      if (image == null) continue;
+      final url = image['url'] as String?;
+      final width = (image['width'] as num?)?.toInt() ?? 0;
+      if (url != null && url.isNotEmpty && width >= widest) {
+        coverUrl = url;
+        widest = width;
+      }
+    }
+    return coverUrl;
+  }
+
+  /// Cari artis di katalog Spotify (maks. 10 hasil per panggilan) beserta
+  /// foto profil resminya.
+  Future<List<SpotifyArtist>> searchArtists(
+    String query, {
+    int limit = 5,
+  }) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+    if (!isConfigured) {
+      throw const SpotifyException('Kunci katalog musik belum dikonfigurasi.');
+    }
+    final capped = limit.clamp(1, 10);
+    final uri = Uri.https('api.spotify.com', '/v1/search', {
+      'q': trimmed,
+      'type': 'artist',
+      'limit': '$capped',
+    });
+
+    var res = await _get(uri, await _validAccessToken());
+    if (res.statusCode == 401) {
+      _accessToken = null;
+      _expiresAt = null;
+      res = await _get(uri, await _validAccessToken());
+    }
+    if (res.statusCode != 200) {
+      throw SpotifyException(
+        'Pencarian artis gagal (HTTP ${res.statusCode}).',
+      );
+    }
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    final artistsJson = body['artists'] as Map<String, dynamic>?;
+    final items = (artistsJson?['items'] as List<dynamic>?) ?? const [];
+    final out = <SpotifyArtist>[];
+    for (final raw in items) {
+      final item = raw as Map<String, dynamic>?;
+      if (item == null) continue;
+      final id = item['id'] as String?;
+      final name = item['name'] as String?;
+      if (id == null || id.isEmpty || name == null || name.isEmpty) continue;
+      final images = (item['images'] as List<dynamic>?) ?? const [];
+      final genres = ((item['genres'] as List<dynamic>?) ?? const [])
+          .map((g) => g.toString())
+          .where((g) => g.isNotEmpty)
+          .toList();
+      final followersMap = item['followers'] as Map<String, dynamic>?;
+      final followers = (followersMap?['total'] as num?)?.toInt() ?? 0;
+      out.add(SpotifyArtist(
+        id: id,
+        name: name,
+        imageUrl: _pickLargestImageUrl(images),
+        genres: genres,
+        followers: followers,
+      ));
+    }
+    return out;
+  }
+
+  /// Cari satu profil artis Spotify paling cocok dengan cache memori.
+  /// Mengembalikan null bila kunci belum dikonfigurasi atau gagal.
+  Future<SpotifyArtist?> findArtist(String name) async {
+    final key = name.trim().toLowerCase();
+    if (key.isEmpty || !isConfigured) return null;
+    if (_artistCache.containsKey(key)) return _artistCache[key];
+    try {
+      final found = await searchArtists(name, limit: 1);
+      final artist = found.isNotEmpty ? found.first : null;
+      _artistCache[key] = artist;
+      return artist;
+    } catch (_) {
+      return null;
+    }
   }
 }

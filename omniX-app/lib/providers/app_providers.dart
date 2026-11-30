@@ -7,6 +7,8 @@ import '../data/play_history_repository.dart';
 import '../models/track_model.dart';
 import '../services/api_service.dart';
 import '../services/audio_handler_service.dart';
+import '../services/explore_cache_service.dart';
+import '../services/offline_download_service.dart';
 import '../services/skip_service.dart';
 import '../services/stream_extractor.dart';
 import 'data_providers.dart';
@@ -45,9 +47,92 @@ final audioHandlerProvider = Provider<OmniXAudioHandler>((ref) {
   return handler;
 });
 
+final offlineDownloadServiceProvider = Provider<OfflineDownloadService>((ref) {
+  return OfflineDownloadService();
+});
+
 final exploreDataProvider = FutureProvider<ExploreDataModel>((ref) async {
   final api = ref.watch(apiServiceProvider);
   return api.getExploreData();
+});
+
+final exploreCacheServiceProvider = Provider<ExploreCacheService>((ref) {
+  return const ExploreCacheService();
+});
+
+/// Controller Beranda dengan pola *stale-while-revalidate*:
+/// membaca cache lokal instan sambil mengambil data terbaru di latar belakang.
+class ExploreFeedController
+    extends StateNotifier<AsyncValue<ExploreDataModel>> {
+  final Future<ExploreDataModel> Function() _fetchFresh;
+  final Future<ExploreDataModel> Function() _onRefresh;
+  final ExploreCacheService _cacheService;
+  int _generation = 0;
+
+  ExploreFeedController({
+    required Future<ExploreDataModel> Function() fetchFresh,
+    Future<ExploreDataModel> Function()? onRefresh,
+    ExploreCacheService cacheService = const ExploreCacheService(),
+  })  : _fetchFresh = fetchFresh,
+        _onRefresh = onRefresh ?? fetchFresh,
+        _cacheService = cacheService,
+        super(const AsyncValue.loading()) {
+    unawaited(_loadInitial());
+  }
+
+  Future<void> _loadInitial() async {
+    final gen = ++_generation;
+    final freshFuture = _fetchFresh();
+
+    final cached = await _cacheService.readCached();
+    if (!mounted || gen != _generation) return;
+    if (cached != null && cached.sections.isNotEmpty) {
+      state = AsyncValue.data(cached);
+    }
+
+    try {
+      final fresh = await freshFuture;
+      if (!mounted || gen != _generation) return;
+      state = AsyncValue.data(fresh);
+      unawaited(_cacheService.writeCache(fresh));
+    } catch (e, st) {
+      if (!mounted || gen != _generation) return;
+      if (!state.hasValue) {
+        state = AsyncValue.error(e, st);
+      }
+    }
+  }
+
+  Future<void> refresh() async {
+    final gen = ++_generation;
+    if (!state.hasValue) {
+      state = const AsyncValue.loading();
+    }
+    try {
+      final fresh = await _onRefresh();
+      if (!mounted || gen != _generation) return;
+      state = AsyncValue.data(fresh);
+      unawaited(_cacheService.writeCache(fresh));
+    } catch (e, st) {
+      if (!mounted || gen != _generation) return;
+      if (!state.hasValue) {
+        state = AsyncValue.error(e, st);
+      }
+    }
+  }
+}
+
+final exploreFeedProvider = StateNotifierProvider<ExploreFeedController,
+    AsyncValue<ExploreDataModel>>((ref) {
+  final cache = ref.watch(exploreCacheServiceProvider);
+  return ExploreFeedController(
+    cacheService: cache,
+    fetchFresh: () => ref.read(exploreDataProvider.future),
+    onRefresh: () {
+      ref.invalidate(exploreDataProvider);
+      return ref.read(exploreDataProvider.future);
+    },
+  );
 });
 
 final searchQueryProvider = StateProvider<String>((ref) => '');
@@ -286,13 +371,32 @@ class LibraryController extends StateNotifier<LibraryState> {
   /// (mis. Supabase belum di-init) — controller tetap jalan in-memory.
   final LikedSongsRepository? _likedSongsRepository;
   final PlayHistoryRepository? _playHistoryRepository;
+  final OfflineDownloadService? _offlineDownloadService;
+  final OmniXApiService? _apiService;
 
   LibraryController({
     LikedSongsRepository? likedSongsRepository,
     PlayHistoryRepository? playHistoryRepository,
+    OfflineDownloadService? offlineDownloadService,
+    OmniXApiService? apiService,
   })  : _likedSongsRepository = likedSongsRepository,
         _playHistoryRepository = playHistoryRepository,
-        super(const LibraryState());
+        _offlineDownloadService = offlineDownloadService,
+        _apiService = apiService,
+        super(const LibraryState()) {
+    unawaited(_loadOfflineDownloads());
+  }
+
+  Future<void> _loadOfflineDownloads() async {
+    final service = _offlineDownloadService;
+    if (service == null) return;
+    try {
+      final downloaded = await service.loadDownloadedTracks();
+      if (downloaded.isNotEmpty) {
+        state = state.copyWith(offlineDownloadedTracks: downloaded);
+      }
+    } catch (_) {}
+  }
 
   void _applyLiked(TrackModel track, bool liked) {
     // Guard (24 Nov 2026): jangan pernah menyimpan baris like dengan
@@ -365,7 +469,11 @@ class LibraryController extends StateNotifier<LibraryState> {
     }
   }
 
-  void toggleOfflineDownload(TrackModel track) {
+  Future<void> toggleOfflineDownload(TrackModel track) async {
+    final service = _offlineDownloadService;
+    final key = track.videoId.isNotEmpty ? track.videoId : (track.spotifyId ?? '');
+    if (key.isEmpty) return;
+
     final exists = state.isDownloaded(track.videoId);
     if (exists) {
       state = state.copyWith(
@@ -373,10 +481,41 @@ class LibraryController extends StateNotifier<LibraryState> {
             .where((t) => t.videoId != track.videoId)
             .toList(),
       );
-    } else {
-      state = state.copyWith(
-        offlineDownloadedTracks: [track, ...state.offlineDownloadedTracks],
-      );
+      if (service != null && track.videoId.isNotEmpty) {
+        unawaited(service.deleteDownload(track.videoId));
+      }
+      return;
+    }
+
+    var target = track;
+    if (target.videoId.isEmpty && target.spotifyId != null && _apiService != null) {
+      try {
+        target = await _apiService.resolveTrackForPlayback(target);
+      } catch (_) {
+        return;
+      }
+    }
+    if (target.videoId.isEmpty) return;
+
+    state = state.copyWith(
+      offlineDownloadedTracks: [
+        target,
+        ...state.offlineDownloadedTracks
+            .where((t) => t.videoId != target.videoId),
+      ],
+    );
+
+    if (service != null) {
+      try {
+        await service.downloadTrack(target);
+      } catch (_) {
+        // Jika unduhan gagal, batalkan status tersimpan offline.
+        state = state.copyWith(
+          offlineDownloadedTracks: state.offlineDownloadedTracks
+              .where((t) => t.videoId != target.videoId)
+              .toList(),
+        );
+      }
     }
   }
 
@@ -458,13 +597,24 @@ class LibraryController extends StateNotifier<LibraryState> {
       playlists: state.playlists.where((p) => p.id != playlistId).toList(),
     );
   }
+
+  void removeTrackFromPlaylist(String playlistId, String videoId) {
+    state = state.copyWith(
+      playlists: [
+        for (final pl in state.playlists)
+          if (pl.id == playlistId)
+            pl.copyWith(
+              tracks: pl.tracks.where((t) => t.videoId != videoId).toList(),
+            )
+          else
+            pl,
+      ],
+    );
+  }
 }
 
 final libraryProvider =
     StateNotifierProvider<LibraryController, LibraryState>((ref) {
-  // Repository disuntik bila lapisan data bisa dibuat; kalau Supabase
-  // belum di-init (tugas koordinator di main.dart), controller tetap
-  // jalan in-memory saja dan tidak melempar di sini.
   LikedSongsRepository? likedRepo;
   PlayHistoryRepository? historyRepo;
   try {
@@ -480,6 +630,8 @@ final libraryProvider =
   return LibraryController(
     likedSongsRepository: likedRepo,
     playHistoryRepository: historyRepo,
+    offlineDownloadService: ref.read(offlineDownloadServiceProvider),
+    apiService: ref.read(apiServiceProvider),
   );
 });
 
@@ -489,6 +641,10 @@ class PlayerViewState {
   final List<TrackModel> queue;
   final int currentIndex;
   final bool isLoadingTrack;
+  final ProcessingState processingState;
+  final bool isLoadingRadioQueue;
+  final bool autoplayEnabled;
+  final int manualQueueCount;
   final bool isPlaying;
   final ShuffleMode shuffleMode;
   final LoopMode loopMode;
@@ -508,6 +664,10 @@ class PlayerViewState {
     this.queue = const [],
     this.currentIndex = 0,
     this.isLoadingTrack = false,
+    this.processingState = ProcessingState.idle,
+    this.isLoadingRadioQueue = false,
+    this.autoplayEnabled = true,
+    this.manualQueueCount = 0,
     this.isPlaying = false,
     this.shuffleMode = ShuffleMode.off,
     this.loopMode = LoopMode.off,
@@ -535,6 +695,16 @@ class PlayerViewState {
     return '$mins:$secs';
   }
 
+  /// Spinner di tombol Play/Pause hanya muncul saat audio belum berputar
+  /// DAN pemutar masih loading/buffering; begitu audio mulai berputar
+  /// (`isPlaying == true`), ikon langsung berubah menjadi Pause meski sisa
+  /// buffer diunduh di latar belakang.
+  bool get showPlaySpinner =>
+      !isPlaying &&
+      (isLoadingTrack ||
+          processingState == ProcessingState.loading ||
+          processingState == ProcessingState.buffering);
+
   double get progressFraction {
     final totalMs = duration.inMilliseconds;
     if (totalMs <= 0) return 0.0;
@@ -548,6 +718,10 @@ class PlayerViewState {
     List<TrackModel>? queue,
     int? currentIndex,
     bool? isLoadingTrack,
+    ProcessingState? processingState,
+    bool? isLoadingRadioQueue,
+    bool? autoplayEnabled,
+    int? manualQueueCount,
     bool? isPlaying,
     ShuffleMode? shuffleMode,
     LoopMode? loopMode,
@@ -570,6 +744,10 @@ class PlayerViewState {
       queue: queue ?? this.queue,
       currentIndex: currentIndex ?? this.currentIndex,
       isLoadingTrack: isLoadingTrack ?? this.isLoadingTrack,
+      processingState: processingState ?? this.processingState,
+      isLoadingRadioQueue: isLoadingRadioQueue ?? this.isLoadingRadioQueue,
+      autoplayEnabled: autoplayEnabled ?? this.autoplayEnabled,
+      manualQueueCount: manualQueueCount ?? this.manualQueueCount,
       isPlaying: isPlaying ?? this.isPlaying,
       shuffleMode: shuffleMode ?? this.shuffleMode,
       loopMode: loopMode ?? this.loopMode,
@@ -594,6 +772,11 @@ class PlayerController extends StateNotifier<PlayerViewState> {
   final OmniXApiService _api;
   final OmniXAudioHandler _audioHandler;
   final LibraryController _library;
+  final Future<List<AudioCandidate>> Function(
+    String videoId, {
+    bool forceRefresh,
+  }) _extractAudioCandidates;
+  final Future<String?> Function(String videoId) _resolveLocalAudioPath;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   Timer? _sleepTimer;
 
@@ -602,31 +785,71 @@ class PlayerController extends StateNotifier<PlayerViewState> {
   /// background) tidak menimpa state milik lagu yang baru dipilih.
   int _selectGeneration = 0;
 
+  /// Token pembatalan fetch radio RDAMVM / Autoplay latar belakang.
+  int _radioFetchGeneration = 0;
+  int _prefetchGeneration = 0;
+  bool _isAutoplayFetching = false;
+  bool _dataSaverPrebuffer;
+  String _lastSyncedQueueSignature = '';
+
   /// Lagu yang selectTrack-nya sedang berjalan (ekstraksi/pemuatan).
-  /// Ketukan ganda pada baris lagu yang sama (tile tetap bisa diketuk
-  /// saat loading — tidak ada guard di TrackTile) tidak boleh membuat dua
-  /// selectTrack bersamaan: keduanya berebut setAudioSource/player yang
-  /// sama dan yang kalah menandai "gagal" padahal lagu sudah bunyi
-  /// (bug 2). Ketukan kedua pada lagu yang sama saat masih dimuat
-  /// diabaikan; selectTrack yang sedang jalan akan memutarnya.
   String? _selectingVideoId;
+
+  bool get dataSaverPrebuffer => _dataSaverPrebuffer;
+
+  void setDataSaverPrebuffer(bool enabled) {
+    if (_dataSaverPrebuffer == enabled) return;
+    _dataSaverPrebuffer = enabled;
+    _prefetchNext();
+  }
 
   void _clearSelecting(String videoId) {
     if (_selectingVideoId == videoId) _selectingVideoId = null;
+  }
+
+  static Future<String?> _defaultLocalPathResolver(String videoId) {
+    return OfflineDownloadService().getLocalAudioPath(videoId);
+  }
+
+  static bool _isSameTrack(TrackModel a, TrackModel b) {
+    if (a.videoId.isNotEmpty && b.videoId.isNotEmpty) {
+      return a.videoId == b.videoId;
+    }
+    if (a.spotifyId != null &&
+        a.spotifyId!.isNotEmpty &&
+        b.spotifyId != null &&
+        b.spotifyId!.isNotEmpty) {
+      return a.spotifyId == b.spotifyId;
+    }
+    return a.title.trim().toLowerCase() == b.title.trim().toLowerCase() &&
+        a.artistLine.trim().toLowerCase() == b.artistLine.trim().toLowerCase();
+  }
+
+  static String _queueSignature(PlayerViewState s) {
+    final ids = s.queue
+        .map((t) => t.videoId.isNotEmpty ? t.videoId : (t.spotifyId ?? t.title))
+        .join('|');
+    return '${s.currentIndex}::$ids';
   }
 
   PlayerController({
     required OmniXApiService api,
     required OmniXAudioHandler audioHandler,
     required LibraryController library,
+    Future<List<AudioCandidate>> Function(String videoId, {bool forceRefresh})?
+        extractAudioCandidates,
+    Future<String?> Function(String videoId)? resolveLocalAudioPath,
+    bool dataSaverPrebuffer = false,
   })  : _api = api,
         _audioHandler = audioHandler,
         _library = library,
+        _extractAudioCandidates =
+            extractAudioCandidates ?? StreamExtractor.extractAudioCandidates,
+        _resolveLocalAudioPath =
+            resolveLocalAudioPath ?? _defaultLocalPathResolver,
+        _dataSaverPrebuffer = dataSaverPrebuffer,
         super(const PlayerViewState()) {
     _bindStreams();
-    // Auto-recovery dari handler (18 Nov 2026): selama recovery, tombol
-    // play nonaktif + spinner tampil (sama seperti saat lagu baru dimuat);
-    // kartu error netral + tombol Coba Lagi baru muncul kalau 3x gagal.
     _audioHandler.onRecoveryStateChanged = (recovering) {
       state = state.copyWith(isLoadingTrack: recovering);
     };
@@ -636,15 +859,12 @@ class PlayerController extends StateNotifier<PlayerViewState> {
         errorMessage: message,
       );
     };
-    // Tombol next/prev notifikasi / media session (24 Nov 2026): handler
-    // tidak boleh import file ini, jadi controller mendaftarkan callback
-    // ke handler (lihat onSkipNext/onSkipPrevious di handler).
     _audioHandler.onSkipNext = () => unawaited(skipNext());
     _audioHandler.onSkipPrevious = () => unawaited(skipPrevious());
-    // Dorong antrean ke handler.queue setiap kali antrean berubah, supaya
-    // media session / notifikasi melihat antrean yang benar (dan
-    // queueIndex-nya benar). Tanpa ini queue handler selalu kosong.
     addListener((s) {
+      final sig = _queueSignature(s);
+      if (sig == _lastSyncedQueueSignature) return;
+      _lastSyncedQueueSignature = sig;
       unawaited(_audioHandler.setQueueItems(
         s.queue.map(OmniXAudioHandler.mediaItemForTrack).toList(),
         currentIndex: s.currentIndex,
@@ -655,37 +875,42 @@ class PlayerController extends StateNotifier<PlayerViewState> {
   String get backendBaseUrl => _api.baseUrl;
 
   void _bindStreams() {
-    final player = _audioHandler.player;
     _subscriptions.add(
-      player.playingStream.listen((playing) {
-        state = state.copyWith(isPlaying: playing);
+      _audioHandler.playingStream.listen((playing) {
+        state = state.copyWith(
+          isPlaying: playing,
+          isLoadingTrack: playing ? false : state.isLoadingTrack,
+        );
       }),
     );
     _subscriptions.add(
-      player.positionStream.listen((pos) {
-        state = state.copyWith(position: pos);
-        // Bukti keras lagu benar-benar bunyi: posisi maju hanya kalau
-        // platform sedang me-render audio. Kalau kartu error (dari
-        // percobaan play yang kedaluwarsa) masih tampil saat posisi sudah
-        // maju, error itu palsu — sembunyikan. Ini jaring pengaman bug 2
-        // untuk kasus play() yatim yang baru menyampaikan perintah putar
-        // ke platform SETELAH selectTrack menyatakan gagal.
-        if (pos > Duration.zero &&
+      _audioHandler.positionStream.listen((pos) {
+        final clearLoading =
+            pos > Duration.zero && state.isPlaying && state.isLoadingTrack;
+        final clearErr = pos > Duration.zero &&
             state.errorMessage != null &&
-            state.currentTrack != null) {
-          state = state.copyWith(clearError: true);
-        }
+            state.currentTrack != null;
+        state = state.copyWith(
+          position: pos,
+          isLoadingTrack: clearLoading ? false : state.isLoadingTrack,
+          clearError: clearErr,
+        );
       }),
     );
     _subscriptions.add(
-      player.durationStream.listen((dur) {
+      _audioHandler.durationStream.listen((dur) {
         if (dur != null) {
           state = state.copyWith(duration: dur);
         }
       }),
     );
     _subscriptions.add(
-      player.playerStateStream.listen((ps) {
+      _audioHandler.playerStateStream.listen((ps) {
+        state = state.copyWith(
+          processingState: ps.processingState,
+          isPlaying: ps.playing,
+          isLoadingTrack: ps.playing ? false : state.isLoadingTrack,
+        );
         if (ps.processingState == ProcessingState.completed) {
           if (state.sleepStopAtEndOfTrack) {
             _audioHandler.pause();
@@ -703,52 +928,97 @@ class PlayerController extends StateNotifier<PlayerViewState> {
     List<TrackModel>? customQueue,
     bool openFullscreen = false,
     String? djCommentary,
+    bool preserveCurrentQueue = false,
+    int? targetQueueIndex,
   }) async {
-    // Ketukan ganda pada lagu yang sama saat masih dimuat: abaikan —
-    // selectTrack yang sedang jalan akan memutarnya (lihat
-    // _selectingVideoId). Guard ini dicek SEBELUM generation naik, supaya
-    // ketukan kedua tidak ikut mengacaukan selectTrack pertama.
-    // Kunci guard (24 Nov 2026): videoId kalau ada, kalau tidak spotifyId
-    // — lagu Spotify yang belum ter-resolve SEMUANYA punya videoId '',
-    // jadi guard videoId saja akan mengabaikan lagu kedua yang berbeda
-    // DAN, setelah resolve, flag '' tidak pernah ter-clear (finally di
-    // bawah memakai videoId hasil resolve, bukan '').
     final selectKey = track.videoId.isNotEmpty
         ? track.videoId
         : (track.spotifyId ?? '');
     if (_selectingVideoId == selectKey) return;
     _selectingVideoId = selectKey;
-    // Resolusi lazy Spotify -> YouTube (24 Nov 2026): lagu dari katalog
-    // belum punya videoId — cari video YouTube yang cocok dulu.
+
     if (track.videoId.isEmpty && track.spotifyId != null) {
       try {
         track = await _api.resolveTrackForPlayback(track);
       } catch (e) {
-        state = state.copyWith(
-          isLoadingTrack: false,
-          errorMessage: e.toString(),
-        );
-        _clearSelecting(selectKey);
+        if (_selectingVideoId == selectKey) {
+          state = state.copyWith(
+            isLoadingTrack: false,
+            errorMessage: e.toString(),
+          );
+          _clearSelecting(selectKey);
+        }
+        return;
+      }
+      if (_selectingVideoId != selectKey) {
         return;
       }
     }
-    // Stopwatch diagnosis (bug start lambat): berapa lama dari ketuk
-    // sampai bunyi / gagal — supaya video berikutnya bisa dipastikan
-    // bagiannya, bukan ditebak. Lihat debugPrint di bawah.
+
     final selectStopwatch = Stopwatch()..start();
 
     _library.recordRecent(track);
     final generation = ++_selectGeneration;
 
-    final initialQueue = customQueue ?? [track];
-    final idx = initialQueue.indexWhere((t) => t.videoId == track.videoId);
+    late final List<TrackModel> initialQueue;
+    late final int resolvedIndex;
+    late final int updatedManualCount;
+    late final bool shouldPopulateRadio;
+    int? radioToken;
+
+    if (preserveCurrentQueue && state.queue.isNotEmpty) {
+      final copy = List<TrackModel>.from(state.queue);
+      var idx = targetQueueIndex != null
+          ? targetQueueIndex.clamp(0, copy.length - 1)
+          : copy.indexWhere((t) => _isSameTrack(t, track));
+      if (idx >= 0) {
+        copy[idx] = track;
+      } else {
+        copy.insert(0, track);
+        idx = 0;
+      }
+      if (idx > state.currentIndex &&
+          idx <= state.currentIndex + state.manualQueueCount) {
+        updatedManualCount = (state.manualQueueCount - (idx - state.currentIndex))
+            .clamp(0, copy.length - 1 - idx);
+      } else {
+        updatedManualCount = 0;
+      }
+      initialQueue = copy;
+      resolvedIndex = idx;
+      shouldPopulateRadio = false;
+    } else if (customQueue != null && customQueue.isNotEmpty) {
+      _radioFetchGeneration++;
+      final copy = List<TrackModel>.from(customQueue);
+      var idx = targetQueueIndex != null
+          ? targetQueueIndex.clamp(0, copy.length - 1)
+          : copy.indexWhere((t) => _isSameTrack(t, track));
+      if (idx >= 0) {
+        copy[idx] = track;
+      } else {
+        copy.insert(0, track);
+        idx = 0;
+      }
+      initialQueue = copy;
+      resolvedIndex = idx;
+      updatedManualCount = 0;
+      shouldPopulateRadio = false;
+    } else {
+      radioToken = ++_radioFetchGeneration;
+      initialQueue = [track];
+      resolvedIndex = 0;
+      updatedManualCount = 0;
+      shouldPopulateRadio = true;
+    }
 
     state = state.copyWith(
       currentTrack: track,
       clearSongDetail: true,
       queue: initialQueue,
-      currentIndex: idx >= 0 ? idx : 0,
+      currentIndex: resolvedIndex,
+      manualQueueCount: updatedManualCount,
       isLoadingTrack: true,
+      isLoadingRadioQueue: false,
       clearError: true,
       aiDjBanner: djCommentary,
       clearAiDjBanner: djCommentary == null,
@@ -759,78 +1029,109 @@ class PlayerController extends StateNotifier<PlayerViewState> {
       isFullscreenOpen: openFullscreen ? true : state.isFullscreenOpen,
     );
 
-    // Fast start (18 Nov 2026, direvisi bug start lambat): jalur start
-    // HANYA menunggu ekstraksi stream. Segmen sponsor (SponsorBlock,
-    // timeout sampai 8 detik) TIDAK LAGI ikut di Future.wait — datanya
-    // baru dipakai untuk lompat otomatis, jadi diambil menyusul setelah
-    // lagu bunyi (lihat _attachSkipSegments). Sebelumnya fetch ini ikut
-    // mengunci start sampai 8 detik walau stream sudah didapat.
-    // Detail lagu (termasuk lirik LRCLIB + vote RYD) juga tetap paralel
-    // dan tidak ditunggu sebelum putar. Detail dilampirkan menyusul lewat
-    // _attachDetail.
-    final detailFuture = _api.getSongDetail(track.videoId);
-
     try {
-      final candidates =
-          await StreamExtractor.extractAudioCandidates(track.videoId);
+      String? localOfflinePath;
+      try {
+        localOfflinePath = await _resolveLocalAudioPath(track.videoId);
+      } catch (_) {
+        localOfflinePath = null;
+      }
+      if (generation != _selectGeneration) return;
+      if (localOfflinePath != null) {
+        await _audioHandler.loadAndPlay(
+          track: track,
+          streamUrl: '',
+          localFilePath: localOfflinePath,
+        );
+        if (generation != _selectGeneration) return;
+        state = state.copyWith(isLoadingTrack: false, clearError: true);
+        if (shouldPopulateRadio && radioToken != null) {
+          unawaited(_populateRadioQueue(
+            seedTrack: track,
+            generation: generation,
+            radioToken: radioToken,
+          ));
+        } else {
+          _prefetchNext();
+        }
+        _startAttachDetail(track, generation, null);
+        return;
+      }
+
+      final candidates = await _extractAudioCandidates(track.videoId);
       debugPrint(
         '[OmniX-timing] extract ${track.videoId}: '
         '${selectStopwatch.elapsedMilliseconds} ms, '
         '${candidates.length} kandidat',
       );
-      // Lagu lain sudah dipilih selama menunggu: serahkan state ke
-      // selectTrack yang baru, jangan sentuh apa pun lagi.
       if (generation != _selectGeneration) return;
-      final bestInfo = candidates.isEmpty ? null : candidates.first;
+      var bestInfo = candidates.isEmpty ? null : candidates.first;
 
-      // Coba kandidat satu per satu: kalau URL pertama gagal dimuat
-      // (mis. format ditolak player), coba format berikutnya — bukan
-      // langsung error. Tapi kalau yang gagal adalah `play()`-nya
-      // (PlayStartException: audio focus ditolak / pemutar tidak
-      // merespons), JANGAN lanjut ke kandidat berikut: itu kondisi
-      // global pemutar, bukan URL-nya — tiap kandidat hanya mengulang
-      // jeda timeout yang sama (±12 detik per kandidat).
       String? lastError;
       var played = false;
-      for (final candidate in candidates) {
-        if (generation != _selectGeneration) return;
-        try {
-          await _audioHandler.loadAndPlay(
-            track: track,
-            streamUrl: candidate.url,
-          );
-          played = true;
-          break;
-        } catch (e) {
+      var hitPlayStartError = false;
+      final attemptedUrls = <String>{};
+
+      Future<void> tryCandidates(List<AudioCandidate> list) async {
+        for (final candidate in list.take(StreamExtractor.maxCandidates)) {
           if (generation != _selectGeneration) return;
-          lastError = e.toString();
-          if (e is PlayStartException) break;
+          if (!attemptedUrls.add(candidate.url)) continue;
+          try {
+            await _audioHandler.loadAndPlay(
+              track: track,
+              streamUrl: candidate.url,
+            );
+            played = true;
+            bestInfo = candidate;
+            return;
+          } catch (e) {
+            if (generation != _selectGeneration) return;
+            lastError = e.toString();
+            if (e is PlayStartException) {
+              hitPlayStartError = true;
+              return;
+            }
+          }
         }
       }
+
+      await tryCandidates(candidates);
       if (generation != _selectGeneration) return;
+
+      if (!played &&
+          !hitPlayStartError &&
+          !(_audioHandler.isPlaying &&
+              _audioHandler.position > Duration.zero)) {
+        final freshCandidates = await _extractAudioCandidates(
+          track.videoId,
+          forceRefresh: true,
+        );
+        if (generation != _selectGeneration) return;
+        if (freshCandidates.isNotEmpty) {
+          bestInfo ??= freshCandidates.first;
+          await tryCandidates(freshCandidates);
+          if (generation != _selectGeneration) return;
+        }
+      }
+
       if (!played) {
-        // Sebelum menampilkan kartu error, periksa kebenaran di
-        // lapangan (bug 2): `play()` yang timeout TIDAK membatalkan
-        // perintah putarnya — future yatim itu bisa tetap menyampaikan
-        // play ke platform belakangan, jadi lagu bisa sudah bunyi walau
-        // semua kandidat "gagal". Posisi yang sudah maju adalah bukti
-        // keras audio me-render — kalau begitu, anggap berhasil dan
-        // jangan tampilkan error palsu.
-        if (_audioHandler.player.playing &&
-            _audioHandler.player.position > Duration.zero) {
+        if (_audioHandler.isPlaying &&
+            _audioHandler.position > Duration.zero) {
           state = state.copyWith(isLoadingTrack: false, clearError: true);
           debugPrint(
             '[OmniX-timing] selectTrack ${track.videoId}: error '
-            'ditahan — posisi sudah ${_audioHandler.player.position}',
+            'ditahan karena posisi sudah ${_audioHandler.position}',
           );
-          _prefetchNext();
-          unawaited(_attachDetail(
-            detailFuture,
-            track,
-            customQueue,
-            generation,
-            bestInfo,
-          ));
+          if (shouldPopulateRadio && radioToken != null) {
+            unawaited(_populateRadioQueue(
+              seedTrack: track,
+              generation: generation,
+              radioToken: radioToken,
+            ));
+          } else {
+            _prefetchNext();
+          }
+          _startAttachDetail(track, generation, bestInfo);
           return;
         }
         debugPrint(
@@ -842,64 +1143,133 @@ class PlayerController extends StateNotifier<PlayerViewState> {
           errorMessage: lastError ??
               'Stream audio langsung tidak tersedia untuk lagu ini.',
         );
-        // Detail tetap dilampirkan menyusul (tidak menghalangi error).
-        unawaited(_attachDetail(
-          detailFuture,
-          track,
-          customQueue,
-          generation,
-          bestInfo,
-        ));
+        _startAttachDetail(track, generation, bestInfo);
         return;
       }
 
-      // Perbaikan bug klik play 2x (18 Nov 2026, item A): isLoadingTrack
-      // baru false DI SINI — setelah loadAndPlay berhasil — bukan setelah
-      // getSongDetail. Selama ekstraksi + load, tombol play tetap nonaktif
-      // sehingga ketukan play dini tidak bisa membuat flag playing basi.
-      // clearError: percobaan sebelumnya (atau selectTrack lain yang
-      // tumpang tindih) bisa saja sudah menandai error padahal lagu ini
-      // akhirnya bunyi — kartu error tidak boleh bertahan di atas lagu
-      // yang sedang jalan (bug 2).
       state = state.copyWith(isLoadingTrack: false, clearError: true);
       debugPrint(
         '[OmniX-timing] selectTrack ${track.videoId}: mulai bunyi '
         'setelah ${selectStopwatch.elapsedMilliseconds} ms',
       );
-      // Segmen sponsor diambil menyusul (tidak mengunci start).
       unawaited(_attachSkipSegments(track.videoId, generation));
-      // Prefetch lagu berikutnya di background supaya pencet next langsung
-      // jalan (cache memori StreamExtractor sudah hangat).
-      _prefetchNext();
-      unawaited(_attachDetail(
-        detailFuture,
-        track,
-        customQueue,
-        generation,
-        bestInfo,
-      ));
+      if (shouldPopulateRadio && radioToken != null) {
+        unawaited(_populateRadioQueue(
+          seedTrack: track,
+          generation: generation,
+          radioToken: radioToken,
+        ));
+      } else {
+        _prefetchNext();
+      }
+      _startAttachDetail(track, generation, bestInfo);
     } catch (e) {
-      // Jalur keluar darurat: kembalikan isLoadingTrack ke false + isi
-      // error, supaya UI tidak macet di spinner tanpa pesan apa pun.
       if (generation != _selectGeneration) return;
       state = state.copyWith(
         isLoadingTrack: false,
         errorMessage: e.toString(),
       );
     } finally {
-      // Lepas guard ketukan ganda. No-op kalau lagu lain sudah dipilih
-      // (flag sudah milik selectTrack yang baru). Pakai selectKey (bukan
-      // track.videoId hasil resolve) supaya flag ter-clear walau lagu
-      // masuk sebagai Spotify yang belum ter-resolve.
       _clearSelecting(selectKey);
     }
   }
 
-  /// Segmen sponsor (SponsorBlock) diambil MENYUSUL setelah lagu mulai
-  /// bunyi — tidak mengunci start (bug start lambat: fetch ini dulu ikut
-  /// di Future.wait dengan timeout 8 detik). Kalau pengguna sudah pindah
-  /// lagu lain, hasilnya dibuang. Kalau fetch gagal, lagu tetap jalan
-  /// tanpa lompat otomatis.
+  /// Auto-populate antrean radio `RDAMVM<videoId>` di latar belakang tanpa
+  /// menunda pemutaran lagu utama maupun menimpa antrean manual.
+  Future<void> _populateRadioQueue({
+    required TrackModel seedTrack,
+    required int generation,
+    required int radioToken,
+  }) async {
+    if (seedTrack.videoId.isEmpty) return;
+    if (generation != _selectGeneration || radioToken != _radioFetchGeneration) {
+      return;
+    }
+    state = state.copyWith(isLoadingRadioQueue: true);
+    try {
+      final radioTracks = await _api.getRadio(seedTrack.videoId);
+      if (generation != _selectGeneration ||
+          radioToken != _radioFetchGeneration ||
+          state.currentTrack?.videoId != seedTrack.videoId) {
+        return;
+      }
+      final existingVideoIds = <String>{
+        for (final t in state.queue)
+          if (t.videoId.isNotEmpty) t.videoId,
+      };
+      final filtered = <TrackModel>[];
+      for (final t in radioTracks) {
+        if (t.videoId.isEmpty) continue;
+        if (existingVideoIds.add(t.videoId)) {
+          filtered.add(t);
+        }
+      }
+      if (filtered.isNotEmpty) {
+        state = state.copyWith(
+          queue: [...state.queue, ...filtered],
+        );
+        _prefetchNext();
+      }
+    } catch (_) {
+      // Kegagalan fetch radio tidak boleh mengganggu lagu yang sedang diputar.
+    } finally {
+      if (radioToken == _radioFetchGeneration &&
+          generation == _selectGeneration) {
+        state = state.copyWith(isLoadingRadioQueue: false);
+      }
+    }
+  }
+
+  /// Autoplay di akhir Album/Playlist/Queue: ambil rekomendasi `RDAMVM` dari
+  /// lagu terakhir lalu lanjutkan pemutaran secara mulus.
+  Future<void> _triggerEndOfQueueAutoplay() async {
+    if (_isAutoplayFetching) return;
+    final seedTrack = state.currentTrack;
+    if (seedTrack == null || seedTrack.videoId.isEmpty) return;
+
+    final generation = _selectGeneration;
+    final radioToken = ++_radioFetchGeneration;
+    _isAutoplayFetching = true;
+    state = state.copyWith(isLoadingRadioQueue: true);
+    try {
+      final radioTracks = await _api.getRadio(seedTrack.videoId);
+      if (generation != _selectGeneration ||
+          radioToken != _radioFetchGeneration) {
+        return;
+      }
+      final existingVideoIds = <String>{
+        for (final t in state.queue)
+          if (t.videoId.isNotEmpty) t.videoId,
+      };
+      final filtered = <TrackModel>[];
+      for (final t in radioTracks) {
+        if (t.videoId.isEmpty) continue;
+        if (existingVideoIds.add(t.videoId)) {
+          filtered.add(t);
+        }
+      }
+      if (filtered.isEmpty) return;
+      final firstNewIndex = state.queue.length;
+      state = state.copyWith(
+        queue: [...state.queue, ...filtered],
+        isLoadingRadioQueue: false,
+      );
+      await selectTrack(
+        filtered.first,
+        preserveCurrentQueue: true,
+        targetQueueIndex: firstNewIndex,
+        djCommentary: state.aiDjBanner,
+      );
+    } catch (_) {
+      // Autoplay gagal -> berhenti bersih di akhir antrean.
+    } finally {
+      _isAutoplayFetching = false;
+      if (radioToken == _radioFetchGeneration) {
+        state = state.copyWith(isLoadingRadioQueue: false);
+      }
+    }
+  }
+
   Future<void> _attachSkipSegments(String videoId, int generation) async {
     List<SkipSegment> segments;
     try {
@@ -912,15 +1282,25 @@ class PlayerController extends StateNotifier<PlayerViewState> {
     _audioHandler.updateSkipSegments(segments);
   }
 
-  /// Detail lagu (judul lengkap, lirik, vote, lagu terkait) dilampirkan
-  /// MENYUSUL setelah lagu mulai bunyi — tidak menghalangi putar (fast
-  /// start, 18 Nov 2026). Kalau pengguna sudah pindah lagu lain, hasilnya
-  /// dibuang. Kalau detail gagal, lagu yang sudah bunyi tetap jalan —
-  /// tampilan memakai data dasar dari TrackModel.
+  void _startAttachDetail(
+    TrackModel track,
+    int generation,
+    AudioCandidate? bestInfo,
+  ) {
+    if (track.videoId.isEmpty) return;
+    final detailFuture = _api.getSongDetail(
+      track.videoId,
+      preferredTitle: track.title,
+      preferredArtist: track.artistLine,
+      preferredAlbum: track.album?.name,
+      preferredDurationSeconds: track.durationSeconds,
+    );
+    unawaited(_attachDetail(detailFuture, track, generation, bestInfo));
+  }
+
   Future<void> _attachDetail(
     Future<SongDetailModel> detailFuture,
     TrackModel track,
-    List<TrackModel>? customQueue,
     int generation,
     AudioCandidate? bestInfo,
   ) async {
@@ -938,52 +1318,127 @@ class PlayerController extends StateNotifier<PlayerViewState> {
             audioMimeType: bestInfo.mimeType,
             audioBitrateKbps: bestInfo.bitrateKbps,
           );
-    if (customQueue == null && detail.relatedTracks.isNotEmpty) {
-      final updatedQueue = [
-        track,
-        ...detail.relatedTracks.where(
-          (t) => t.videoId != track.videoId,
-        ),
-      ];
-      state = state.copyWith(
-        songDetail: enriched,
-        queue: updatedQueue,
-        duration: detail.lengthSeconds > 0
-            ? Duration(seconds: detail.lengthSeconds)
-            : state.duration,
-      );
-    } else {
-      state = state.copyWith(
-        songDetail: enriched,
-        duration: detail.lengthSeconds > 0
-            ? Duration(seconds: detail.lengthSeconds)
-            : state.duration,
-      );
-    }
+    state = state.copyWith(
+      songDetail: enriched,
+      duration: detail.lengthSeconds > 0
+          ? Duration(seconds: detail.lengthSeconds)
+          : state.duration,
+    );
   }
 
-  /// Prefetch lagu berikutnya (18 Nov 2026): saat lagu sekarang mulai
-  /// diputar, resolve link lagu berikutnya di background supaya pencet
-  /// next langsung jalan — hasilnya tersimpan di cache memori
-  /// StreamExtractor (TTL ~6 jam), jadi selectTrack berikutnya tidak
-  /// ekstraksi ulang. Gagal prefetch tidak apa-apa (diabaikan diam-diam);
-  /// selectTrack berikutnya akan ekstraksi seperti biasa.
   void _prefetchNext() {
-    if (state.queue.isEmpty) return;
-    var nextIndex = state.currentIndex + 1;
-    if (nextIndex >= state.queue.length) {
-      // Antrean habis tapi mode ulang-semua: siapkan lagu pertama lagi.
-      if (state.loopMode != LoopMode.all) return;
-      nextIndex = 0;
+    final prefetchGen = ++_prefetchGeneration;
+    if (state.queue.isEmpty) {
+      unawaited(_audioHandler.retainPrebufferedIds(const {}));
+      return;
     }
-    final next = state.queue[nextIndex];
-    if (next.videoId.isEmpty) return;
-    if (next.videoId == state.currentTrack?.videoId) return;
-    unawaited(
-      StreamExtractor.extractAudioCandidates(next.videoId).catchError(
-            (_) => <AudioCandidate>[],
-          ),
-    );
+
+    final maxCount = _dataSaverPrebuffer ? 1 : 2;
+    final slots = <({int index, TrackModel track})>[];
+    final seenIndices = <int>{state.currentIndex};
+    final seenVideoIds = <String>{
+      if (state.currentTrack?.videoId.isNotEmpty ?? false)
+        state.currentTrack!.videoId,
+    };
+
+    for (var offset = 1; offset <= maxCount; offset++) {
+      var idx = state.currentIndex + offset;
+      if (idx >= state.queue.length) {
+        if (state.loopMode != LoopMode.all) break;
+        idx = idx % state.queue.length;
+      }
+      if (!seenIndices.add(idx)) break;
+      final track = state.queue[idx];
+      if (track.videoId.isNotEmpty && !seenVideoIds.add(track.videoId)) {
+        continue;
+      }
+      slots.add((index: idx, track: track));
+    }
+
+    final keepIds = <String>{
+      for (final s in slots)
+        if (s.track.videoId.isNotEmpty) s.track.videoId,
+    };
+    unawaited(_audioHandler.retainPrebufferedIds(keepIds));
+
+    if (slots.isEmpty) return;
+    unawaited(_runPrefetchSlots(slots, prefetchGen, _selectGeneration));
+  }
+
+  Future<void> _runPrefetchSlots(
+    List<({int index, TrackModel track})> slots,
+    int prefetchGen,
+    int selectGen,
+  ) async {
+    for (final slot in slots) {
+      if (!mounted ||
+          prefetchGen != _prefetchGeneration ||
+          selectGen != _selectGeneration) {
+        return;
+      }
+      var target = slot.track;
+      if (target.videoId.isEmpty && target.spotifyId != null) {
+        try {
+          target = await _api.resolveTrackForPlayback(target);
+        } catch (_) {
+          continue;
+        }
+        if (!mounted ||
+            prefetchGen != _prefetchGeneration ||
+            selectGen != _selectGeneration) {
+          return;
+        }
+        if (target.videoId.isEmpty) continue;
+        if (slot.index >= 0 &&
+            slot.index < state.queue.length &&
+            _isSameTrack(state.queue[slot.index], slot.track)) {
+          final updated = List<TrackModel>.from(state.queue);
+          updated[slot.index] = target;
+          state = state.copyWith(queue: updated);
+        }
+      }
+
+      if (target.videoId.isEmpty ||
+          target.videoId == state.currentTrack?.videoId) {
+        continue;
+      }
+
+      String? localPath;
+      try {
+        localPath = await _resolveLocalAudioPath(target.videoId);
+      } catch (_) {
+        localPath = null;
+      }
+      if (!mounted ||
+          prefetchGen != _prefetchGeneration ||
+          selectGen != _selectGeneration) {
+        return;
+      }
+
+      if (localPath != null) {
+        await _audioHandler.prebufferTrack(
+          videoId: target.videoId,
+          streamUrl: '',
+          localFilePath: localPath,
+        );
+        continue;
+      }
+
+      try {
+        final candidates = await _extractAudioCandidates(target.videoId);
+        if (!mounted ||
+            prefetchGen != _prefetchGeneration ||
+            selectGen != _selectGeneration) {
+          return;
+        }
+        if (candidates.isNotEmpty) {
+          await _audioHandler.prebufferTrack(
+            videoId: target.videoId,
+            streamUrl: candidates.first.url,
+          );
+        }
+      } catch (_) {}
+    }
   }
 
   Future<void> startAiDj({String mood = 'Lofi Fokus & Energi Malam'}) async {
@@ -1101,15 +1556,21 @@ class PlayerController extends StateNotifier<PlayerViewState> {
     if (nextIndex < state.queue.length) {
       await selectTrack(
         state.queue[nextIndex],
-        customQueue: state.queue,
+        preserveCurrentQueue: true,
+        targetQueueIndex: nextIndex,
         djCommentary: state.aiDjBanner,
       );
     } else if (state.loopMode == LoopMode.all) {
       await selectTrack(
         state.queue.first,
-        customQueue: state.queue,
+        preserveCurrentQueue: true,
+        targetQueueIndex: 0,
         djCommentary: state.aiDjBanner,
       );
+    } else if (state.autoplayEnabled &&
+        state.currentTrack != null &&
+        state.currentTrack!.videoId.isNotEmpty) {
+      await _triggerEndOfQueueAutoplay();
     }
   }
 
@@ -1123,10 +1584,20 @@ class PlayerController extends StateNotifier<PlayerViewState> {
     if (prevIndex >= 0) {
       await selectTrack(
         state.queue[prevIndex],
-        customQueue: state.queue,
+        preserveCurrentQueue: true,
+        targetQueueIndex: prevIndex,
         djCommentary: state.aiDjBanner,
       );
     }
+  }
+
+  void setAutoplayEnabled(bool enabled) {
+    if (state.autoplayEnabled == enabled) return;
+    state = state.copyWith(autoplayEnabled: enabled);
+  }
+
+  void toggleAutoplay() {
+    state = state.copyWith(autoplayEnabled: !state.autoplayEnabled);
   }
 
   void setPlaybackMode(PlaybackMode newMode) {
@@ -1159,48 +1630,96 @@ class PlayerController extends StateNotifier<PlayerViewState> {
     }
     final moved = updated.removeAt(oldIndex);
     updated.insert(newIndex, moved);
-    final activeId = state.currentTrack?.videoId;
-    final newCurrentIndex = activeId != null
-        ? updated.indexWhere((t) => t.videoId == activeId)
+    final activeTrack = state.currentTrack;
+    final newCurrentIndex = activeTrack != null
+        ? updated.indexWhere((t) => _isSameTrack(t, activeTrack))
         : 0;
+    final safeIdx = newCurrentIndex >= 0 ? newCurrentIndex : 0;
+    final maxRemaining =
+        (updated.length - 1 - safeIdx).clamp(0, updated.length);
     state = state.copyWith(
       queue: updated,
-      currentIndex: newCurrentIndex >= 0 ? newCurrentIndex : 0,
+      currentIndex: safeIdx,
+      manualQueueCount: state.manualQueueCount.clamp(0, maxRemaining),
     );
+    _prefetchNext();
   }
 
   void removeFromQueue(String videoId) {
-    final updated = state.queue.where((t) => t.videoId != videoId).toList();
-    state = state.copyWith(queue: updated);
+    final idx = state.queue.indexWhere((t) => t.videoId == videoId);
+    if (idx < 0) return;
+    final updated = List<TrackModel>.from(state.queue)..removeAt(idx);
+    var nextCurrentIndex = state.currentIndex;
+    var nextManualCount = state.manualQueueCount;
+    if (idx < state.currentIndex) {
+      nextCurrentIndex = (state.currentIndex - 1).clamp(
+        0,
+        updated.isEmpty ? 0 : updated.length - 1,
+      );
+    } else if (idx > state.currentIndex &&
+        idx <= state.currentIndex + state.manualQueueCount) {
+      nextManualCount = (state.manualQueueCount - 1).clamp(0, updated.length);
+    }
+    state = state.copyWith(
+      queue: updated,
+      currentIndex: nextCurrentIndex,
+      manualQueueCount: nextManualCount,
+    );
+    _prefetchNext();
   }
 
   Future<void> addToQueue(TrackModel track) async {
     if (state.currentTrack == null) {
-      await selectTrack(track, customQueue: [track]);
+      await selectTrack(track);
       return;
     }
-    state = state.copyWith(queue: [...state.queue, track]);
+    final updated = List<TrackModel>.from(state.queue);
+    final insertIndex =
+        (state.currentIndex + 1 + state.manualQueueCount).clamp(
+      0,
+      updated.length,
+    );
+    updated.insert(insertIndex, track);
+    state = state.copyWith(
+      queue: updated,
+      manualQueueCount: state.manualQueueCount + 1,
+    );
+    _prefetchNext();
   }
 
   Future<void> playNextInQueue(TrackModel track) async {
     if (state.currentTrack == null) {
-      await selectTrack(track, customQueue: [track]);
+      await selectTrack(track);
       return;
     }
     final updated = List<TrackModel>.from(state.queue);
     final insertIndex = (state.currentIndex + 1).clamp(0, updated.length);
     updated.insert(insertIndex, track);
-    state = state.copyWith(queue: updated);
+    state = state.copyWith(
+      queue: updated,
+      manualQueueCount: state.manualQueueCount + 1,
+    );
+    _prefetchNext();
   }
 
   void clearUpcomingQueue() {
+    _radioFetchGeneration++;
+    _prefetchGeneration++;
+    unawaited(_audioHandler.clearPrebufferedTracks());
     if (state.currentTrack == null) {
-      state = state.copyWith(queue: const [], currentIndex: 0);
+      state = state.copyWith(
+        queue: const [],
+        currentIndex: 0,
+        manualQueueCount: 0,
+        isLoadingRadioQueue: false,
+      );
       return;
     }
     state = state.copyWith(
       queue: [state.currentTrack!],
       currentIndex: 0,
+      manualQueueCount: 0,
+      isLoadingRadioQueue: false,
     );
   }
 
@@ -1210,8 +1729,9 @@ class PlayerController extends StateNotifier<PlayerViewState> {
       LoopMode.all => LoopMode.one,
       LoopMode.one => LoopMode.off,
     };
-    _audioHandler.player.setLoopMode(next);
+    unawaited(_audioHandler.setLoopMode(next));
     state = state.copyWith(loopMode: next);
+    _prefetchNext();
   }
 
   void openFullscreen() {
@@ -1244,6 +1764,8 @@ final playerControllerProvider =
   final api = ref.watch(apiServiceProvider);
   final audioHandler = ref.watch(audioHandlerProvider);
   final library = ref.watch(libraryProvider.notifier);
+  final streamCache = ref.watch(streamUrlCacheRepositoryProvider);
+  StreamExtractor.attachPersistentCache(streamCache);
   return PlayerController(
     api: api,
     audioHandler: audioHandler,
