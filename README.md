@@ -34,8 +34,6 @@ Desainnya memakai tema gelap datar (*flat dark*) dengan aksen ungu dan tombol pu
 | :---: | :---: |
 | ![Pemutar OmniX](docs/screenshots/pemutar.jpg) | ![Up Next OmniX](docs/screenshots/up-next.jpg) |
 
-> Taruh file screenshot dengan nama di atas ke folder `docs/screenshots/` agar gambar tampil di halaman ini.
-
 ## Fitur utama
 
 - **100% gratis, tanpa iklan** — semua fitur terbuka untuk semua orang, tidak ada paket premium dan tidak ada fitur yang dikunci.
